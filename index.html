@@ -1249,14 +1249,14 @@ function dayDiary(e, { start, days = {}, recs = [], doctor = '', plan = [], iv =
   const d2 = dd_iso(dd_at(start, '08:00', true)), dol = dayNow(e, start), p = pma(e.ga, dol);
   const sh = (days[e.id] && days[e.id][start] && days[e.id][start].sheet) || {}, sh2 = (days[e.id] && days[e.id][d2] && days[e.id][d2].sheet) || {};
   const t0 = dd_at(start, '08:00', false).getTime(), t1 = dd_at(start, '08:00', true).getTime();
-  const po = windowSum(days, e.id, t0, t1, 'feed'), w0 = dd_n(sh.weight), w1 = dd_n(sh2.weight), uri = dd_n(sh.diuresis);
-  const kg = (w0 || w1) / 1000, sd = uri > 0 && kg > 0 ? dd_f(uri / kg / 24) : '__';
+  const po = windowSum(days, e.id, t0, t1, 'feed'), w0 = dd_n(sh.weight), w1 = dd_n(sh2.weight), uri = dd_n(sh.diuresis), ivf = dd_n(sh.ivFact); // в/в — только фактически введённое из листа медсестры
+  const kg = (w0 || w1) / 1000, sd = !isNaN(uri) && kg > 0 ? dd_f(uri / kg / 24) : '__';
   const wTxt = w1 ? `${w1} гр.${w0 ? ` (${w1 - w0 >= 0 ? '+' : ''}${w1 - w0} гр)` : ''}` : '__ гр.';
   const dr = dd_dot(doctor || '__');
   const headTxt = `К курации приступил дежурный врач ОИТН ${dr}\n\n${ruDate(start)} г. -${dol ?? '__'}-`;
-  const foot = [`Гидробаланс (24 часов): V в/в = ${iv && iv.perDay ? dd_f(iv.perDay, 0) : '__'} мл; V per/os = ${po != null ? dd_f(po) : '__'} мл; V мочи = ${dd_b(sh.diuresis)} мл;`, `СД = ${sd} мл/кг/час; Стул = ${dd_b(sh.stool)} раз(а).`,
+  const foot = [`Гидробаланс (24 часов): V в/в = ${isNaN(ivf) ? '__' : dd_f(ivf)} мл; V per/os = ${po != null ? dd_f(po) : '__'} мл; V мочи = ${dd_b(sh.diuresis)} мл;`, `СД = ${sd} мл/кг/час; Стул = ${dd_b(sh.stool)} раз(а).`,
     `Вес на утро – ${wTxt}`, p ? `ПКВ ${p.replace('+', ' нед + ')} дн.` : '', `${ruDate(d2)} смену сдал дежурный врач ОИТН ${dr}`].filter(Boolean).join('\n\n');
-  const table = [['Вес:', w1 || w0 || '__'], ['Энтеральное питание:', po != null ? dd_f(po) : '__'], ['Парентеральное:', iv && iv.perDay ? dd_f(iv.perDay, 0) : '__'],
+  const table = [['Вес:', w1 || w0 || '__'], ['Энтеральное питание:', po != null ? dd_f(po) : '__'], ['Парентеральное:', isNaN(ivf) ? '__' : dd_f(ivf)],
     ['Диурез:', dd_b(sh.diuresis)], ['Стул:', dd_b(sh.stool)], ['Скорость диуреза:', sd === '__' ? '__' : sd + ' мл/кг/ч']].map(r => r.join('\t')).join('\n');
   const parts = [headTxt, ...entries.map((x, i) => (i === 6 ? `${ruDate(d2)} г.\n\n` : '') + x.text), foot, table];
   return { entries, head: headTxt, foot, table, text: parts.join('\n\n') };
@@ -1390,7 +1390,11 @@ function toKV(S) {
   for (const [id, n] of Object.entries(S.notes || {})) kv['note:' + id] = n;
   for (const [id, byDate] of Object.entries(S.days || {})) {
     for (const [date, rec] of Object.entries(byDate || {})) {
-      for (const part of ['sheet', 'vent', 'obs']) if (rec && rec[part] && Object.keys(rec[part]).length) kv[`day:${id}:${date}:${part}`] = rec[part];
+      for (const part of ['vent', 'obs']) if (rec && rec[part] && Object.keys(rec[part]).length) kv[`day:${id}:${date}:${part}`] = rec[part];
+      // Лист медсестры — по часу и по полю отдельно: правки разных людей в разные часы не затирают друг друга.
+      const sh = (rec && rec.sheet) || {};
+      for (const [h, vals] of Object.entries(sh.hours || {})) if (vals && Object.keys(vals).length) kv[`day:${id}:${date}:hour:${h}`] = vals;
+      for (const [f, v] of Object.entries(sh)) if (f !== 'hours' && String(v ?? '') !== '') kv[`day:${id}:${date}:sf:${f}`] = v;
     }
   }
   for (const t of S.tasks || []) kv['task:' + t.id] = t;
@@ -1405,6 +1409,7 @@ const epNum = (id) => +String(id).replace(/\D/g, '') || 0;
 
 function fromKV(kv0) {
   const kv = JSON.parse(JSON.stringify(kv0));
+  const legacy = [];
   const out = { eps: [], notes: {}, days: {}, tasks: [], calc: {}, recs: [], logs: [], ward: { doctors: '' } };
   for (const [key, v] of Object.entries(kv)) {
     if (v == null) continue;
@@ -1417,9 +1422,18 @@ function fromKV(kv0) {
     else if (kind === 'rec') out.recs.push(v);
     else if (kind === 'log') out.logs.push(v);
     else if (kind === 'day') {
-      const [id, date, part] = rest.split(':');
-      ((out.days[id] || (out.days[id] = {}))[date] || (out.days[id][date] = {}))[part] = v;
+      const [id, date, part, sub] = rest.split(':');
+      const day = ((out.days[id] || (out.days[id] = {}))[date] || (out.days[id][date] = {}));
+      if (part === 'hour') ((day.sheet || (day.sheet = {})).hours || (day.sheet.hours = {}))[sub] = v;
+      else if (part === 'sf') (day.sheet || (day.sheet = {}))[sub] = v;
+      else if (part === 'sheet') legacy.push([day, v]); // запись старого формата — лист целиком
+      else day[part] = v;
     }
+  }
+  for (const [day, old] of legacy) { // новое по часам и полям важнее старого целого листа
+    const sh = day.sheet || (day.sheet = {});
+    for (const [f, v] of Object.entries(old)) if (f !== 'hours' && !(f in sh)) sh[f] = v;
+    for (const [h, vals] of Object.entries(old.hours || {})) { const hs = sh.hours || (sh.hours = {}); if (!(h in hs)) hs[h] = vals; }
   }
   out.eps.sort((a, b) => epNum(a.id) - epNum(b.id));
   out.recs.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
@@ -1971,7 +1985,8 @@ function renderNurse(cur) {
       }).join('') : '<p class="muted">Врач ещё не подтвердил обход по этому ребёнку.</p>'}</div>
     ${hourBlock(cur)}
     <div class="blk" id="dzblk"><p class="h">Диурез <span class="src">итогом, не по часам</span></p>
-      <div class="sheet"><label>Диурез, мл<input data-sheet="diuresis" inputmode="decimal" value="${esc(sh.diuresis || '')}" placeholder="${esc(ps.diuresis || '')}"></label></div></div>
+      <div class="sheet"><label>Диурез, мл<input data-sheet="diuresis" inputmode="decimal" value="${esc(sh.diuresis ?? '')}" placeholder="${esc(ps.diuresis || '')}"></label>
+        <label>В/в введено за сутки, мл<input data-sheet="ivFact" inputmode="decimal" value="${esc(sh.ivFact ?? '')}" placeholder="${esc(ps.ivFact || '')}"></label></div></div>
     ${devBlockNurse(cur)}
     ${logBlock(cur)}
     <div class="blk" id="daily"><p class="h">Раз в сутки <span class="src">врач видит это в карточке</span></p>
