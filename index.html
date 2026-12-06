@@ -148,6 +148,14 @@ em.w{background:var(--abg);color:var(--a)}em.d{background:transparent;color:var(
 #summary{background:var(--accbg)}#summary pre.sm{white-space:pre-wrap;font:inherit;font-size:14px;margin:0 0 8px}
 .dtabs{display:flex;gap:6px;position:sticky;top:0;z-index:5;background:var(--paper);padding:8px 0;margin:0 0 4px;overflow-x:auto}.dtab{flex:1;min-height:42px;border-radius:12px;border:1px solid var(--line);background:var(--card);color:var(--ink);font:inherit;font-size:15px;font-weight:600;white-space:nowrap;padding:0 10px}.dtab.on{background:var(--deep);color:#fff;border-color:var(--deep)}
 .dtabs{position:static;gap:4px}.dtab{font-size:14px;padding:0 4px;min-width:0}
+
+.marks em.gap{background:#fde7c7;color:#8a4b00}
+.gaps{border:1px solid #f0c36d;background:#fff8e6;border-radius:8px;padding:8px 10px;margin:8px 0}
+.gaps ul{margin:4px 0 0 18px;padding:0}.gaps .h{margin:0}
+table.trend{border-collapse:collapse;font-size:14px;width:100%}
+table.trend th,table.trend td{border-bottom:1px solid #e5e5e5;padding:3px 6px;text-align:right}
+table.trend th:first-child{text-align:left;font-weight:600}
+.attn p{margin:4px 0}
 </style>
 </head>
 <body data-role="doctor">
@@ -164,7 +172,7 @@ em.w{background:var(--abg);color:var(--a)}em.d{background:transparent;color:var(
   <div class="layout">
     <section class="boardwrap">
       <div id="board"></div>
-      <p class="legend"><i class="d1"></i>стабилен <i class="d2"></i>наблюдать <i class="d3"></i>тяжёлый · <em>АБ</em> антибиотик · <em class="t">2</em> открытые задачи · <em class="due">!</em> плановое сегодня</p>
+      <p class="legend"><i class="d1"></i>стабилен <i class="d2"></i>наблюдать <i class="d3"></i>тяжёлый · <em>АБ</em> антибиотик · <em class="t">2</em> открытые задачи · <em class="due">!</em> плановое сегодня · <em class="gap">⏱3ч</em> нет почасового замера</p>
     </section>
     <section id="card" class="card"></section>
   </div>
@@ -534,7 +542,7 @@ function acceptanceText(s) {
 
 
 const VENT_FIELDS = {
-  'ИВЛ': [['mode', 'Режим', ''], ['pip', 'PIP', ''], ['peep', 'PEEP', ''], ['rate', 'ЧД', ''], ['ti', 'Tвд', ''], ['fio2', 'FiO₂', ''], ['map', 'MAP', '']],
+  'ИВЛ': [['mode', 'Режим', ''], ['pip', 'PIP', ''], ['peep', 'PEEP', ''], ['rate', 'ЧД', ''], ['ti', 'Tвд', ''], ['te', 'Te', ''], ['ie', 'I:E', ''], ['fio2', 'FiO₂', ''], ['map', 'MAP', ''], ['vte', 'VTe', ' мл'], ['mve', 'MVe', ' л/мин']],
   'ВЧИВЛ': [['map', 'MAP', ''], ['amp', 'Амплитуда', ''], ['freq', 'Частота', ' Гц'], ['fio2', 'FiO₂', '']],
   'CPAP': [['peep', 'CPAP', ' см H₂O'], ['fio2', 'FiO₂', ''], ['flow', 'Поток', ' л/мин']],
   'nCPAP': [['peep', 'CPAP', ' см H₂O'], ['fio2', 'FiO₂', ''], ['flow', 'Поток', ' л/мин']],
@@ -677,7 +685,7 @@ function vitalsLine(e, sh) {
 }
 
 const PARAM = {
-  fio2: (x) => `FiO2 ${x}`, rate: (x) => `ЧД ${x} в мин`, ti: (x) => `Ti ${x} сек`, pip: (x) => `PIP ${x}`, peep: (x) => `PEEP ${x}`,
+  fio2: (x) => `FiO2 ${x}`, rate: (x) => `ЧД ${x} в мин`, ti: (x) => `Ti ${x} сек`, te: (x) => `Te ${x} сек`, ie: (x) => `I:E ${x}`, vte: (x) => `VTe ${x} мл`, mve: (x) => `MVe ${x} л/мин`, pip: (x) => `PIP ${x}`, peep: (x) => `PEEP ${x}`,
   map: (x) => `MAP ${x} мбар`, amp: (x) => `амплитуда ${x}`, freq: (x) => `частота ${x} Гц`, flow: (x) => `Flow ${x} л/мин`,
 };
 function params(v, keys, over = {}) {
@@ -686,7 +694,7 @@ function params(v, keys, over = {}) {
 }
 function respSentence(e, v, ivlDay) {
   const s = e.support, mode = tv(v, 'mode');
-  if (s === 'ИВЛ') return `продолжается ИВЛ${ivlDay ? ` (${ivlDay}-е сутки)` : ''}${mode ? ' в режиме ' + mode : ''}${params(v, ['fio2', 'rate', 'ti', 'pip', 'peep', 'map'])}`;
+  if (s === 'ИВЛ') return `продолжается ИВЛ${ivlDay ? ` (${ivlDay}-е сутки)` : ''}${mode ? ' в режиме ' + mode : ''}${params(v, ['fio2', 'rate', 'ti', 'te', 'ie', 'pip', 'peep', 'map', 'vte', 'mve'])}`;
   if (s === 'ВЧИВЛ') return `продолжается высокочастотная ИВЛ${ivlDay ? ` (${ivlDay}-е сутки)` : ''}${params(v, ['fio2', 'map', 'amp', 'freq'])}`;
   if (s === 'CPAP' || s === 'nCPAP') return `продолжается респираторная поддержка методом ${s}${params(v, ['fio2', 'peep', 'flow'], { peep: (x) => `CPAP ${x} см H2O` })}`;
   if (s === 'DuoPAP') return `продолжается респираторная поддержка методом DuoPAP (Biphasic)${params(v, ['fio2', 'pip', 'peep', 'map', 'flow', 'ti', 'rate'], { pip: (x) => `Phigh ${x}` })}`;
@@ -968,6 +976,19 @@ function docxBytes(sheets) {
   ]);
 }
 
+
+// Дневник на сутки в Word: каждая строка — отдельный абзац, Times New Roman 12.
+function docxText(text) {
+  const p = String(text).split('\n').map(l => `<w:p>${l ? ob_run(l, false, 24) : ''}</w:p>`).join('');
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="${OB_NS}/wordprocessingml/2006/main"><w:body>${p}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1134" w:right="850" w:bottom="1134" w:left="1418" w:header="0" w:footer="0" w:gutter="0"/></w:sectPr></w:body></w:document>`;
+}
+function docxTextBytes(text) {
+  return ob_zip([
+    ['[Content_Types].xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="${OB_NS}/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`],
+    ['_rels/.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="${OB_NS}/package/2006/relationships"><Relationship Id="rId1" Type="${OB_NS}/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>`],
+    ['word/document.xml', docxText(text)],
+  ]);
+}
 
 // Почасовые замеры медсестры: ЧСС, ЧД, SpO₂, АД, t°, диурез, кормление.
 // В дневник уходит последний замер и разброс за 24 часа.
@@ -1282,6 +1303,83 @@ function roundSummary(e, { now = new Date(), days = {}, recs = [] }) {
   return { lines: out, text: out.join('\n') };
 }
 
+// Помощники дежурного: что не заполнено, где нет замеров, что ждёт, тренды, журнал правок.
+
+
+
+const ex_n = (x) => { const v = parseFloat(String(x ?? '').replace(',', '.')); return isNaN(v) ? null : v; };
+
+// ---- Пустые места «__» в дневнике на сутки — списком, чтобы не вычитывать текст ----
+const EX_VIT = [[/ЧД – __/, 'ЧД'], [/ЧСС - __/, 'ЧСС'], [/Т-__/, 'Т'], [/АД-__/, 'АД'], [/Sat __/, 'Sat']];
+const EX_LINE = [[/статус: __/, 'неврологический статус'], [/трубки № __/, 'размер и глубина ЭТТ'], [/ж\/зонда № __/, 'размер и глубина ж/зонда'],
+  [/ОИТН: __/, 'подпись врача'], [/приступил дежурный врач ОИТН __/, 'врач, принявший смену'], [/ -__-/, 'сутки жизни'],
+  [/V в\/в = __/, 'V в/в'], [/V per\/os = __/, 'V per/os'], [/V мочи = __/, 'диурез'], [/Стул = __/, 'стул'], [/Вес на утро – __/, 'вес на утро'],
+  [/смену сдал дежурный врач ОИТН __/, 'врач, сдавший смену']];
+function ex_scan(text) {
+  const out = [];
+  for (const line of String(text).split('\n')) {
+    if (!line.includes('__')) continue;
+    const v = EX_VIT.filter(([r]) => r.test(line)).map(([, l]) => l);
+    if (v.length) out.push(v.join(', '));
+    for (const [r, l] of EX_LINE) if (r.test(line) && !out.includes(l)) out.push(l);
+  }
+  return out;
+}
+function diaryGaps(R) {
+  const g = [['шапка', R.head], ...R.entries.map(x => [x.label, x.text]), ['итог суток', R.foot]];
+  return g.map(([where, t]) => ({ where, what: ex_scan(t) })).filter(x => x.what.length);
+}
+
+// ---- Сколько полных часов прошло с последнего почасового замера (null — за сутки ни одного) ----
+function hourGap(days, id, now) {
+  const t = now.getTime(); let last = -Infinity;
+  for (const [date, r] of Object.entries(days[id] || {})) {
+    for (const [h, vals] of Object.entries((r.sheet && r.sheet.hours) || {})) {
+      if (!Object.values(vals || {}).some(v => String(v ?? '').trim())) continue;
+      const ms = new Date(`${date}T${String(h).padStart(2, '0')}:00:00`).getTime();
+      if (ms <= t && ms > t - 864e5 && ms > last) last = ms;
+    }
+  }
+  return last === -Infinity ? null : Math.floor((t - last) / 36e5);
+}
+
+// ---- Требует внимания дежурного: по всем койкам отделения ----
+const EX_WHAT = { lab: ['не взято', 'ждём результат'], instr: ['не выполнено', 'ждём описание'] };
+function attention(eps, { now, days, tasks = [], recs = [], notes = {} }) {
+  const shift = new Date(`${dayStartOf(now)}T08:00:00`).toISOString();
+  return eps.filter(e => !e.archived).sort((a, b) => a.bed - b.bed).map(e => {
+    const items = [], gap = hourGap(days, e.id, now);
+    if (gap === null) items.push('нет замеров за сутки'); else if (gap >= 2) items.push(`нет замера ${gap} ч`);
+    const groups = {};
+    for (const t of tasks.filter(x => x.epId === e.id && x.step < STEPS[x.kind].length - 1)) {
+      const k = (EX_WHAT[t.kind] || ['не выполнено'])[t.step] || 'не выполнено';
+      (groups[k] || (groups[k] = [])).push(t.title);
+    }
+    for (const r of recs.filter(x => x.epId === e.id && x.kind === 'task' && !x.done)) (groups['ждём'] || (groups['ждём'] = [])).push(r.text);
+    for (const [k, v] of Object.entries(groups)) items.push(`${k}: ${v.join(', ')}`);
+    const n = notes[e.id], seen = recs.some(r => r.epId === e.id && r.kind === 'state' && r.at >= shift) || (n && n.confirmedAt && n.confirmedAt >= shift);
+    if (!seen) items.push('нет записи врача за смену');
+    return { bed: e.bed, id: e.id, name: e.name || '', items };
+  }).filter(x => x.items.length);
+}
+
+// ---- Тренды за несколько суток: вес, диурез, FiO₂ ----
+function trendSeries(days, id, today, n = 5) {
+  const d = days[id] || {};
+  return Array.from({ length: n }, (_, i) => {
+    const t = new Date(`${today}T12:00:00`); t.setDate(t.getDate() - (n - 1 - i));
+    const date = t.toLocaleDateString('sv-SE'), r = d[date] || {}, sh = r.sheet || {}, v = r.vent || {};
+    return { date, weight: ex_n(sh.weight), diuresis: ex_n(sh.diuresis), fio2: ex_n(v.fio2) };
+  });
+}
+
+// ---- Журнал правок ----
+function makeLog({ epId, by, what, now }) {
+  const at = now || new Date().toISOString();
+  return { id: `${Date.parse(at).toString(36)}-${Math.random().toString(36).slice(2, 7)}`, epId, by: by || '', what, at };
+}
+const logFor = (logs, epId) => (logs || []).filter(x => x.epId === epId).sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
+
 // Синхронизация с сервером: состояние раскладывается на отдельные записи «ключ → значение»,
 // чтобы врач и медсестра правили разные записи и не затирали друг друга.
 // Удаление — запись со значением null (её видят все телефоны при следующем обновлении).
@@ -1298,6 +1396,7 @@ function toKV(S) {
   for (const t of S.tasks || []) kv['task:' + t.id] = t;
   for (const [id, c] of Object.entries(S.calc || {})) kv['calc:' + id] = c;
   for (const r of S.recs || []) kv['rec:' + r.id] = r;
+  for (const l of S.logs || []) kv['log:' + l.id] = l;
   if (S.ward) kv.ward = S.ward;
   return JSON.parse(JSON.stringify(kv)); // копии: иначе правка живых данных незаметно меняет «уже отправленное»
 }
@@ -1306,7 +1405,7 @@ const epNum = (id) => +String(id).replace(/\D/g, '') || 0;
 
 function fromKV(kv0) {
   const kv = JSON.parse(JSON.stringify(kv0));
-  const out = { eps: [], notes: {}, days: {}, tasks: [], calc: {}, recs: [], ward: { doctors: '' } };
+  const out = { eps: [], notes: {}, days: {}, tasks: [], calc: {}, recs: [], logs: [], ward: { doctors: '' } };
   for (const [key, v] of Object.entries(kv)) {
     if (v == null) continue;
     if (key === 'ward') { out.ward = v; continue; }
@@ -1316,6 +1415,7 @@ function fromKV(kv0) {
     else if (kind === 'task') out.tasks.push(v);
     else if (kind === 'calc') out.calc[rest] = v;
     else if (kind === 'rec') out.recs.push(v);
+    else if (kind === 'log') out.logs.push(v);
     else if (kind === 'day') {
       const [id, date, part] = rest.split(':');
       ((out.days[id] || (out.days[id] = {}))[date] || (out.days[id][date] = {}))[part] = v;
@@ -1361,6 +1461,7 @@ const maxStamp = (rows, cur) => rows.reduce((m, r) => (r.updated_at > m ? r.upda
 
 
 
+
 // Стартовый список отделения встраивается при сборке (build.mjs --seed); без него — демо на выдуманных детях.
 const SEED = globalThis.OBHOD_SEED || null;
 // Адрес общей базы встраивается при сборке (build.mjs --server); тогда данные берутся с сервера, а не из списка.
@@ -1382,7 +1483,7 @@ let armed = null; // двойное нажатие вместо confirm(): в п
 function fresh() {
   const eps = SERVER ? [] : SEED ? seedEpisodes(SEED) : structuredClone(DEMO_EPISODES);
   const first = SERVER ? 1 : SEED ? Math.min(...eps.map(e => e.bed)) : 3;
-  return { eps, notes: {}, days: {}, calc: {}, ward: { doctors: '' }, tasks: [], recs: [], selBed: first, open: {}, role: 'doctor' };
+  return { eps, notes: {}, days: {}, calc: {}, ward: { doctors: '' }, tasks: [], recs: [], logs: [], selBed: first, open: {}, role: 'doctor' };
 }
 function load() {
   try {
@@ -1413,6 +1514,8 @@ async function copyText(text, msgSel) {
   try { await navigator.clipboard.writeText(text); $(msgSel).textContent = 'Скопировано'; }
   catch { $(msgSel).textContent = 'Копирование недоступно — выделите текст вручную'; }
 }
+// Журнал правок: кто, когда, что — по ребёнку.
+function audit(epId, what) { (S.logs || (S.logs = [])).push(makeLog({ epId, by: rd_by() || ROLES[S.role], what })); }
 function changed(id) { note(id).confirmed = null; save(); render(); }
 
 const $ = (sel) => document.querySelector(sel);
@@ -1488,7 +1591,7 @@ function renderBoard() {
       const wn = waitingFor(S.recs, e.id).length, draft = S.notes[e.id] && String(S.notes[e.id].phrase || '').trim();
       h += `<button class="bed s${e.status}${sel}" data-bed="${b}" aria-label="Койка ${b}, ${esc(e.diagnosis)}">
         <b>${b}</b>${e.name ? `<span class="nm">${esc(shortName(e.name))}</span>` : ''}<span>${esc(e.diagnosis === 'Наблюдение' ? 'набл.' : e.diagnosis === 'Асфиксия' ? 'Асфикс.' : e.diagnosis)}</span>${e.support && e.support !== '—' ? `<span class="sup">${esc(e.support)}</span>` : ''}
-        <i class="marks">${e.abx.some(a => a.action !== 'stop') ? '<em>АБ</em>' : ''}${ot ? `<em class="t">${ot}</em>` : ''}${wn ? `<em class="w">⏳${wn}</em>` : ''}${draft ? '<em class="d">черн.</em>' : ''}${(e.plans || []).some(p => planAlert(p, todayISO())) ? '<em class="due">!</em>' : ''}${done ? '<em class="ok">✓</em>' : ''}</i></button>`;
+        <i class="marks">${e.abx.some(a => a.action !== 'stop') ? '<em>АБ</em>' : ''}${ot ? `<em class="t">${ot}</em>` : ''}${wn ? `<em class="w">⏳${wn}</em>` : ''}${draft ? '<em class="d">черн.</em>' : ''}${(e.plans || []).some(p => planAlert(p, todayISO())) ? '<em class="due">!</em>' : ''}${(() => { const g = hourGap(S.days, e.id, new Date()); return g === null || g >= 2 ? `<em class="gap" title="последний почасовой замер">⏱${g === null ? '—' : g + 'ч'}</em>` : ''; })()}${done ? '<em class="ok">✓</em>' : ''}</i></button>`;
     }
     h += '</div></div>';
   });
@@ -1540,6 +1643,7 @@ function renderDoctor(cur) {
     ${sec('obhod')}
     ${proto ? `<p class="proto">По протоколу: ${esc(proto.protocol)}</p>` : ''}
     ${summaryBlock(cur)}
+    ${trendBlock(cur)}
     ${roundBlock(cur)}
     <div class="blk"><p class="h">Состояние <span class="src">${st.src}</span></p><p>${esc(st.text)}${cur.events ? '. ' + esc(cur.events) : ''}</p>
       ${prevLine(cur)}
@@ -1579,6 +1683,7 @@ function renderDoctor(cur) {
     </div>
     ${sec('sheets')}
     ${obsBlock(cur)}
+    ${logBlock(cur)}
     </div>`;
 }
 
@@ -1619,7 +1724,9 @@ function hourBlock(cur) {
   const t = todayISO(), h0 = hh(new Date().getHours()), rows = hourRows(S.days, cur.id, t);
   const cur0 = (rows.find(r => r.h === h0) || {}).vals || {};
   const sum = nurseSummary(withHours({}, vitals24(S.days, cur.id, new Date())));
+  const gap = hourGap(S.days, cur.id, new Date());
   return `<div class="blk"><p class="h">Замеры по часам <span class="src">в дневник: последний и разброс за 24 ч</span></p>
+    ${gap === null ? '<p class="warn" id="hr-gap">За сутки замеров нет</p>' : gap >= 2 ? `<p class="warn" id="hr-gap">Последний замер ${gap} ч назад</p>` : ''}
     <div class="sheet"><label>Час<select id="hr-h">${Array.from({ length: 24 }, (_, i) => hh(i)).map(x => `<option value="${x}"${x === h0 ? ' selected' : ''}>${x}:00</option>`).join('')}</select></label>
       ${HOURLY.map(([k, l, u]) => `<label>${l}${u ? ',' + u : ''}<input data-hv="${k}" value="${esc(cur0[k] || '')}"${k === 'bp' ? '' : ' inputmode="decimal"'}></label>`).join('')}</div>
     <div class="btns"><button class="primary" id="hr-ok">Записать замер</button></div>
@@ -1632,7 +1739,8 @@ function bindHours(cur) {
   card_all('[data-hrow]').forEach(b => b.onclick = () => fill(b.dataset.hrow));
   $('#hr-ok').onclick = () => {
     const vals = {}; card_all('[data-hv]').forEach(i => { vals[i.dataset.hv] = i.value; });
-    putHour(S.days, cur.id, todayISO(), $('#hr-h').value, vals); save(); render();
+    putHour(S.days, cur.id, todayISO(), $('#hr-h').value, vals);
+    audit(cur.id, `замер ${$('#hr-h').value}:00: ${HOURLY.filter(([k]) => String(vals[k] || '').trim()).map(([k, l]) => `${l} ${vals[k]}`).join(', ') || 'стёрт'}`); save(); render();
   };
 }
 
@@ -1654,7 +1762,7 @@ function bindMove(cur) {
     S.eps = moveBed(S.eps, cur.id, to);
     S.recs.push(makeRec({ epId: cur.id, kind: 'event', text: `Переложен с койки ${from} на ${to}`, by, source: S.role === 'nurse' ? 'медсестра' : 'врач', now: at }));
     if (other) S.recs.push(makeRec({ epId: other.id, kind: 'event', text: `Переложен с койки ${to} на ${from}`, by, source: S.role === 'nurse' ? 'медсестра' : 'врач', now: at }));
-    movingId = null; S.selBed = to; save(); render();
+    audit(cur.id, `переложен с ${from} на ${to}`); movingId = null; S.selBed = to; save(); render();
   });
 }
 
@@ -1692,6 +1800,24 @@ function summaryBlock(cur) {
     <pre class="sm">${esc(r.text)}</pre><button class="ghost" id="sm-copy">Копировать</button> <span id="sm-msg" class="muted"></span></div>`;
 }
 
+// ---------- тренды за 5 суток ----------
+function trendBlock(cur) {
+  const s = trendSeries(S.days, cur.id, todayISO(), 5);
+  if (!s.some(x => x.weight != null || x.diuresis != null || x.fio2 != null)) return '';
+  const f = (v) => (v == null ? '—' : String(v).replace('.', ','));
+  const arrow = (k) => { const xs = s.map(x => x[k]).filter(v => v != null); if (xs.length < 2) return ''; const d = xs[xs.length - 1] - xs[0]; return d > 0 ? ' ↑' : d < 0 ? ' ↓' : ' ='; };
+  const row = (k, l) => `<tr><th>${l}${arrow(k)}</th>${s.map(x => `<td>${f(x[k])}</td>`).join('')}</tr>`;
+  return `<div class="blk" id="trend"><p class="h">За 5 суток <span class="src">из листа медсестры и параметров</span></p>
+    <table class="trend"><tr><th></th>${s.map(x => `<th>${x.date.slice(8)}.${x.date.slice(5, 7)}</th>`).join('')}</tr>${row('weight', 'Вес, г')}${row('diuresis', 'Диурез, мл')}${row('fio2', 'FiO₂')}</table></div>`;
+}
+
+// ---------- журнал правок ----------
+function logBlock(cur) {
+  const L = logFor(S.logs, cur.id).slice(0, 60);
+  return `<div class="blk" id="logblk"><details data-key="log"${isOpenSec('log', false)}><summary>Журнал правок</summary>
+    ${L.length ? `<ul class="tl">${L.map(x => `<li><small>${esc(new Date(x.at).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }))} · ${esc(x.by)}</small> ${esc(x.what)}</li>`).join('')}</ul>` : '<p class="muted">Правок пока нет.</p>'}</details></div>`;
+}
+
 // ---------- дневник на сутки ----------
 function bindDayDiary(cur) {
   $('#dd-go').onclick = () => {
@@ -1700,11 +1826,20 @@ function bindDayDiary(cur) {
     const R = dayDiary(e, { start: dayStartOf(new Date()), days: S.days, recs: S.recs, doctor: S.me || S.ward.doctors || '', plan: autoPlan(e), iv });
     const box = (t, i, cls = '') => `<div class="dd-e${cls}"><pre>${esc(t)}</pre><button class="ghost" data-ddcopy="${i}">Копировать</button> <span class="muted" id="ddm${i}"></span></div>`;
     const parts = [R.head, ...R.entries.map(x => x.text), R.foot, R.table];
-    $('#dd').innerHTML = box(R.head, 0) + R.entries.map((x, i) => box(x.text, i + 1, x.filled ? '' : ' empty')).join('') + box(R.foot, parts.length - 2)
+    const gaps = diaryGaps(R);
+    $('#dd').innerHTML = (gaps.length ? `<div class="gaps" id="dd-gaps"><p class="h">Осталось заполнить</p><ul>${gaps.map(g => `<li><b>${esc(g.where)}:</b> ${esc(g.what.join('; '))}</li>`).join('')}</ul></div>` : '<p class="ok" id="dd-gaps">Пустых мест нет</p>')
+      + box(R.head, 0) + R.entries.map((x, i) => box(x.text, i + 1, x.filled ? '' : ' empty')).join('') + box(R.foot, parts.length - 2)
       + `<div class="dd-e"><table class="ddt">${R.table.split('\n').map(r => `<tr>${r.split('\t').map(c => `<td>${esc(c)}</td>`).join('')}</tr>`).join('')}</table><button class="ghost" data-ddcopy="${parts.length - 1}">Копировать</button> <span class="muted" id="ddm${parts.length - 1}"></span></div>`
-      + '<div class="btns"><button class="ghost" id="dd-all">Копировать все</button></div><p id="ddma" class="muted"></p>';
+      + '<div class="btns"><button class="ghost" id="dd-all">Копировать все</button><button class="ghost" id="dd-word">Скачать в Word</button></div><p id="ddma" class="muted"></p>';
     card_all('[data-ddcopy]').forEach(b => b.onclick = () => copyText(parts[+b.dataset.ddcopy], '#ddm' + b.dataset.ddcopy));
     $('#dd-all').onclick = () => copyText(R.text, '#ddma');
+    $('#dd-word').onclick = () => {
+      try {
+        const url = URL.createObjectURL(new Blob([docxTextBytes(R.text)], { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' }));
+        const a = document.createElement('a'); a.href = url; a.download = `Дневник ${e.id} койка ${e.bed} ${ruDate(dayStartOf(new Date()))}.docx`; document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 60000); $('#ddma').textContent = 'Файл скачан';
+      } catch { $('#ddma').textContent = 'Не удалось сохранить файл'; }
+    };
   };
 }
 
@@ -1748,6 +1883,7 @@ function bindRound(cur) {
   const ok = $('#ph-ok');
   if (ok) ok.onclick = () => {
     const by = rd_by(), nowISO = new Date().toISOString();
+    for (const r of rd_rows[cur.id] || []) if (r.kind && r.text.trim()) audit(cur.id, `запись: ${r.text.trim()}`);
     for (const r of rd_rows[cur.id] || []) if (r.kind && r.text.trim()) S.recs.push(makeRec({ epId: cur.id, kind: r.kind, text: r.text.trim(), what: r.what, when: r.when, by, source: 'речь', now: (r.kind !== 'task' && eventTime(r.text)) || nowISO }));
     delete rd_rows[cur.id]; n.phrase = ''; save(); render();
   };
@@ -1837,6 +1973,7 @@ function renderNurse(cur) {
     <div class="blk" id="dzblk"><p class="h">Диурез <span class="src">итогом, не по часам</span></p>
       <div class="sheet"><label>Диурез, мл<input data-sheet="diuresis" inputmode="decimal" value="${esc(sh.diuresis || '')}" placeholder="${esc(ps.diuresis || '')}"></label></div></div>
     ${devBlockNurse(cur)}
+    ${logBlock(cur)}
     <div class="blk" id="daily"><p class="h">Раз в сутки <span class="src">врач видит это в карточке</span></p>
       <p class="muted">ЧСС, ЧД, SpO₂, АД, t° и кормление вносятся выше, по часам. Здесь — то, что пишут один раз за сутки.</p>
       <div class="sheet">${SHEET_FIELDS.filter(([k]) => !NURSE_HOURLY.includes(k)).map(([k, label, unit]) => `<label>${label}${unit ? ',' + unit.replace(/^ /, ' ') : ''}
@@ -1853,6 +1990,7 @@ function renderShift() {
   const t = todayISO(), live = Object.values(bedMap(S.eps)).sort((a, b) => a.bed - b.bed);
   const ctx = { today: t, days: S.days, tasks: S.tasks, notes: S.notes, recs: S.recs, nowISO: new Date().toISOString() };
   return `<div class="cardhead plain"><div class="who"><h2>Смена</h2><p>Сводка отделения и лист дежурного врача</p></div></div>
+    ${attnBlock()}
     <div class="blk"><p class="h">Приём смены</p><pre id="acc">${esc(acceptanceText(acceptanceSummary(S.eps, ctx)))}</pre></div>
     <div class="blk"><p class="h">Сводка отделения</p>
       <label>Деж. врачи <input id="docs" value="${esc(S.ward.doctors)}" placeholder="Фамилии И.О."></label>
@@ -1870,6 +2008,11 @@ function renderShift() {
       <button id="nurseall" class="primary">Скачать листы медсестры</button> <span id="nurseallmsg" class="muted"></span></div>
     <div class="blk"><p class="h">Лист дежурного текстом</p><pre id="htext">${esc(dutyText(S.eps, ctx))}</pre>
       <button id="copy" class="ghost">Копировать</button> <span id="cmsg" class="muted"></span></div>`;
+}
+function attnBlock() {
+  const A = attention(Object.values(bedMap(S.eps)), { now: new Date(), days: S.days, tasks: S.tasks, recs: S.recs, notes: S.notes });
+  return `<div class="blk attn" id="attn"><p class="h">Требует внимания <span class="src">все койки, сейчас</span></p>
+    ${A.length ? A.map(x => `<p><button class="link" data-bed="${x.bed}">Койка ${x.bed}${x.name ? ' · ' + esc(x.name) : ''}</button> — ${esc(x.items.join('; '))}</p>`).join('') : '<p class="ok">По всем койкам всё отмечено</p>'}</div>`;
 }
 function summaryText() {
   const t = todayISO();
@@ -1899,12 +2042,13 @@ function bindCard(cur) {
   const tr = $('#tr');
   if (tr) tr.onclick = () => {
     if (armed !== 'tr' + cur.id) { armed = 'tr' + cur.id; tr.textContent = 'Точно перевести?'; tr.classList.add('arm'); return; }
-    armed = null; S.eps = transfer(S.eps, cur.id); save(); render();
+    armed = null; audit(cur.id, 'переведён'); S.eps = transfer(S.eps, cur.id); save(); render();
   };
   if (S.role === 'doctor') {
     const n = note(cur.id);
     card.querySelectorAll('[data-act]').forEach(b => b.onclick = () => {
       const v = b.dataset.v, act = b.dataset.act, i = epIdx(cur.id), e = S.eps[i];
+      audit(cur.id, ({ sup: 'дыхание', place: 'условия', nutr: 'питание', sel: 'назначение', status: 'тяжесть', start: 'начать АБ', cont: 'продолжить АБ', stop: 'отменить АБ', pdel: 'плановое удалено' }[act] || act) + ': ' + (act === 'status' ? STATUS[v] : act === 'sel' ? (new Set(n.sel).has(v) ? 'снят ' : 'поставлен ') + v : v));
       if (act === 'sup') { S.eps[i] = { ...e, support: v }; const r = rec(cur.id); r.vent = { ...(r.vent || {}), support: v }; save(); render(); return; }
       if (act === 'place') { S.eps[i] = { ...e, place: v }; save(); render(); return; }
       if (act === 'nutr') { S.eps[i] = { ...e, nutrition: e.nutrition === v ? '' : v }; save(); render(); return; }
@@ -1922,6 +2066,7 @@ function bindCard(cur) {
     bindDayDiary(cur);
     $('#sm-copy').onclick = () => copyText($('#summary pre').textContent, '#sm-msg');
     const live = () => { $('#dtext').textContent = diaryText(cur); };
+    card.querySelectorAll('[data-vent]').forEach(inp => { inp.onchange = () => audit(cur.id, `параметр ${inp.dataset.vent}: ${inp.value || 'стёрт'}`); });
     card.querySelectorAll('[data-vent]').forEach(inp => inp.oninput = () => {
       const r = rec(cur.id), e = S.eps[epIdx(cur.id)]; (r.vent || (r.vent = {}))[inp.dataset.vent] = inp.value; r.vent.support = e.support; save();
       $('#vline').textContent = ventLine(e.support, r.vent, (prevOf(cur.id) || {}).vent) || 'Параметры за сегодня не внесены';
@@ -1955,14 +2100,18 @@ function bindCard(cur) {
     };
     $('#conf').onclick = () => {
       const fresh = S.eps.find(e => e.id === cur.id);
-      n.confirmed = now();
+      n.confirmed = now(); n.confirmedAt = new Date().toISOString(); audit(cur.id, 'обход подтверждён');
       { const r = rec(cur.id); r.obs = { ...(r.obs || {}), plan: autoPlan(fresh).join('\n') }; }
       { const r = issueRound(S.tasks, fresh, new Set(n.sel), n.extra, todayISO(), n.issued || {}); S.tasks = r.tasks; n.issued = r.issued; }
       save(); render();
     };
   } else if (S.role === 'nurse') {
-    card.querySelectorAll('[data-adv]').forEach(b => b.onclick = () => { S.tasks = advance(S.tasks, b.dataset.adv); save(); render(); });
+    card.querySelectorAll('[data-adv]').forEach(b => b.onclick = () => {
+      S.tasks = advance(S.tasks, b.dataset.adv); const t = S.tasks.find(x => x.id === b.dataset.adv);
+      if (t) audit(cur.id, `${t.title}: ${STEPS[t.kind][t.step].toLowerCase()}`); save(); render();
+    });
     bindHours(cur);
+    card.querySelectorAll('[data-sheet]').forEach(inp => { inp.onchange = () => { audit(cur.id, `лист: ${inp.dataset.sheet} ${inp.value || 'стёрт'}`); save(); }; });
     card.querySelectorAll('[data-sheet]').forEach(inp => inp.oninput = () => {
       sheet(cur.id)[inp.dataset.sheet] = inp.value; save();
       $('#saved').textContent = 'Сохранено на этом устройстве';
@@ -2070,6 +2219,8 @@ if (SEED) {
   $('.brand h1').textContent = 'Обход ОРИТН';
   $('.demo').textContent = `${SEED.title}. Данные хранятся только в этом браузере, никуда не отправляются; «Сброс» возвращает стартовый список.`;
 }
+// Копия приложения на телефоне: без сети страница открывается из кэша, данные — из памяти телефона.
+if (SERVER && typeof navigator !== 'undefined' && 'serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 // ---------- общая база ----------
 let SV = null, pushTimer = null, busy = false, deferred = false;
 const editing = () => { const a = document.activeElement; return a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName); };
