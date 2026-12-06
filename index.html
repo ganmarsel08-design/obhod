@@ -139,6 +139,7 @@ em.w{background:var(--abg);color:var(--a)}em.d{background:transparent;color:var(
 #hr-h{font:inherit;font-size:16px;min-height:40px;width:100%;border:1px solid var(--line);border-radius:10px;background:var(--paper);color:var(--ink)}
 #hr-list li{font-size:14px}
 .dz{display:flex;align-items:center;gap:8px;margin-top:8px}.dz input{max-width:120px}
+.hbtns{display:flex;flex-direction:column;gap:6px}.chip.occ{background:var(--abg)}.mvblk{background:var(--accbg)}
 </style>
 </head>
 <body data-role="doctor">
@@ -285,6 +286,14 @@ function buildDiary(ep, sel) {
 
 function transfer(eps, id) {
   return eps.map(e => (e.id === id ? { ...e, archived: true } : e));
+}
+
+// Переложить ребёнка на другую койку; если она занята — поменять детей местами.
+function moveBed(eps, id, to) {
+  const me = eps.find(e => e.id === id && !e.archived);
+  if (!me || me.bed === to) return eps;
+  const other = eps.find(e => e.bed === to && !e.archived);
+  return eps.map(e => (e === me ? { ...e, bed: to } : e === other ? { ...e, bed: me.bed } : e));
 }
 
 function admit(eps, bed, data) {
@@ -1214,7 +1223,8 @@ function head(cur) {
     <div class="who">${cur.name ? `<p class="nmh">${esc(cur.name)}</p>` : ''}<h2>${esc(cur.diagnosis)}${cur.support && cur.support !== '—' ? ' · ' + esc(cur.support) : ''} · ${esc(cur.id)}</h2>
     <p>${meta(cur)} · зал ${hallOf(cur.bed, halls())}</p>
     ${cur.dxFull ? `<p class="dx">${esc(cur.dxFull)}</p>` : ''}${cur.hist ? `<p class="dx">Анамнез: ${esc(cur.hist)}</p>` : ''}</div>
-    ${S.role === 'doctor' ? '<button id="tr" class="ghost">Перевести</button>' : ''}</div>`;
+    <div class="hbtns"><button id="mv" class="ghost">Переложить</button>${S.role === 'doctor' ? '<button id="tr" class="ghost">Перевести</button>' : ''}</div></div>
+    ${movingId === cur.id ? moveBlock(cur) : ''}`;
 }
 
 const isOpenSec = (key, dflt) => (key in S.open ? S.open[key] : dflt) ? ' open' : '';
@@ -1318,6 +1328,28 @@ function bindHours(cur) {
     const vals = {}; card_all('[data-hv]').forEach(i => { vals[i.dataset.hv] = i.value; });
     putHour(S.days, cur.id, todayISO(), $('#hr-h').value, vals); save(); render();
   };
+}
+
+// ---------- переложить на другую койку (кувез, ОРС) ----------
+let movingId = null;
+function moveBlock(cur) {
+  const m = bedMap(S.eps);
+  return `<div class="blk mvblk"><p class="h">Переложить с койки ${cur.bed} на…</p><p class="muted">Если койка занята, дети поменяются местами. Все записи переезжают с ребёнком.</p>
+    ${halls().map((beds, z) => `<p class="lbl">Зал ${z + 1}</p><div class="chips">${beds.filter(b => b !== cur.bed).map(b => `<button class="chip${m[b] ? ' occ' : ''}" data-mv="${b}">${b}${m[b] ? ' · ' + esc(m[b].diagnosis === 'Наблюдение' ? 'набл.' : m[b].diagnosis) : ''}</button>`).join('')}</div>`).join('')}
+    <div class="btns"><button class="ghost" id="mvno">Отмена</button></div></div>`;
+}
+function bindMove(cur) {
+  const mv = $('#mv');
+  if (mv) mv.onclick = () => { movingId = movingId === cur.id ? null : cur.id; render(); };
+  const no = $('#mvno'); if (no) no.onclick = () => { movingId = null; render(); };
+  card_all('[data-mv]').forEach(b => b.onclick = (ev) => {
+    ev.stopPropagation();
+    const to = +b.dataset.mv, from = cur.bed, other = bedMap(S.eps)[to], at = new Date().toISOString(), by = rd_by();
+    S.eps = moveBed(S.eps, cur.id, to);
+    S.recs.push(makeRec({ epId: cur.id, kind: 'event', text: `Переложен с койки ${from} на ${to}`, by, source: S.role === 'nurse' ? 'медсестра' : 'врач', now: at }));
+    if (other) S.recs.push(makeRec({ epId: other.id, kind: 'event', text: `Переложен с койки ${to} на ${from}`, by, source: S.role === 'nurse' ? 'медсестра' : 'врач', now: at }));
+    movingId = null; S.selBed = to; save(); render();
+  });
 }
 
 // ---------- обход фразой: событие / состояние / задача ----------
@@ -1474,6 +1506,7 @@ function renderAdmit(bed) {
 function bindCard(cur) {
   const card = $('#card');
   card.querySelectorAll('details[data-key]').forEach(d => d.ontoggle = () => { S.open[d.dataset.key] = d.open; save(); });
+  bindMove(cur);
   const tr = $('#tr');
   if (tr) tr.onclick = () => {
     if (armed !== 'tr' + cur.id) { armed = 'tr' + cur.id; tr.textContent = 'Точно перевести?'; tr.classList.add('arm'); return; }
