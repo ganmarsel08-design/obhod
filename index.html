@@ -1007,6 +1007,20 @@ function windowLast(days, id, fromMs, toMs) {
   return out;
 }
 
+// Разброс SpO₂ в промежутке — для «Sat 91-95%».
+function windowSat(days, id, fromMs, toMs) {
+  const ns = vt_entries(days, id, fromMs - 1, toMs - 1).map(e => vt_num(e.vals.spo2)).filter(n => !isNaN(n));
+  if (!ns.length) return '';
+  const a = Math.min(...ns), b = Math.max(...ns);
+  return a === b ? vt_fmt(a) : `${vt_fmt(a)}-${vt_fmt(b)}`;
+}
+
+// Сумма показателя за промежуток (кормление за сутки → V per/os).
+function windowSum(days, id, fromMs, toMs, key) {
+  const xs = vt_entries(days, id, fromMs - 1, toMs - 1).map(e => vt_num(e.vals[key])).filter(n => !isNaN(n));
+  return xs.length ? xs.reduce((a, b) => a + b, 0) : null;
+}
+
 // Разбор текста первичного осмотра, скопированного из МИС (Дамумед), по полям карточки.
 // Правилами на телефоне, без интернета. Чего нет в тексте — не подставляется.
 const IM_HEADS = ['Жалобы', 'Акушерский анамнез', 'Анамнез жизни', 'Анамнез заболевания', 'Анамнез', 'Объективный статус', 'Объективно',
@@ -1057,43 +1071,87 @@ function applyExam(ep, parsed, keys) {
   return out;
 }
 
-// Дневник на сутки: 8 записей по 3 часа (08:00–08:00) в формате отделения.
-// Витальные — последний замер медсестры в промежутке; чего нет — «__», ничего не выдумывается.
+// Дневник на сутки по образцам дневников отделения (08:00 → 07:30 следующего дня).
+// Витальные — замеры медсестры в каждом промежутке; чего нет — «__». Ничего не выдумывается.
 
 
 
-const DD_STEP = 3, DD_FIRST = 8;
+
+// [начало, конец, полный осмотр?] — как в образцах; последний — итог смены в 07:30.
+const DD_SLOTS = [['08:00', '11:00', 1], ['11:00', '14:00', 0], ['14:00', '16:30', 0], ['16:30', '20:00', 1], ['20:00', '23:00', 0],
+  ['23:00', '02:00', 0], ['02:00', '05:00', 0], ['05:00', '07:00', 0], ['07:30', null, 1]];
+const DD_MID = ['За время наблюдения состояние ребенка {s}, без отрицательной динамики.', 'На момент осмотра состояние ребенка {s}, за время наблюдения без ухудшения.',
+  'Состояние ребенка {s} за время наблюдения без ухудшения.'];
 const dd_iso = (d) => d.toLocaleDateString('sv-SE');
 const dd_hm = (d) => d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', hour12: false });
 const dd_dot = (s) => { const t = String(s || '').trim(); return !t ? '' : /[.!?]$/.test(t) ? t : t + '.'; };
 const dd_low = (s) => s.charAt(0).toLowerCase() + s.slice(1);
+const dd_b = (x) => (String(x ?? '').trim() ? String(x).trim() : '__');
+const dd_bp = (x) => { const m = String(x || '').match(/^(\d+)\/(\d+)\/(\d+)$/); return m ? `${m[1]}/${m[2]}(${m[3]})` : dd_b(x); };
 
-const dayStartOf = (now) => { const d = new Date(now); if (d.getHours() < DD_FIRST) d.setDate(d.getDate() - 1); return dd_iso(d); };
+const dayStartOf = (now) => { const d = new Date(now); if (d.getHours() < 8) d.setDate(d.getDate() - 1); return dd_iso(d); };
 
-function dd_vitals(e, v) {
-  const b = (x) => (x ? x : '__');
-  const rr = v.rr ? `ЧД- ${v.rr} в мин` : e.support && e.support !== '—' ? `ЧД-${e.support}` : 'ЧД- __ в мин';
-  return `${rr}  T- ${b(v.t)}  ЧСС- ${b(v.hr)} в мин.  SpO2 - ${b(v.spo2)}%  AD - ${b(v.bp)}`;
+function dd_at(start, hm, next) { const d = new Date(`${start}T${hm}:00`); if (next) d.setDate(d.getDate() + 1); return d; }
+
+function dd_access(e) {
+  const k = (e.counters || []).map(c => c.kind);
+  const p = [];
+  if (k.some(x => /ЦВК|PICC|Пупочный венозный/.test(x))) p.push('Функционирует центральная венозная линия, реакции нет.');
+  else if (k.includes('ПВК')) p.push('Функционирует периферический венозный катетер, реакции нет.');
+  p.push('Назначения получает.');
+  return p.join(' ');
 }
 
-function dayDiary(e, { start, days = {}, recs = [], doctors = '' }) {
-  const out = [], exam = String(e.exam || '').trim(), why = String(e.stateWhy || '').trim().replace(/[.\s]+$/, '');
-  const state = `Состояние ребенка ${diaryState(e)}${why ? ', за счет ' + why : ''}.`;
-  const body = [/^состояние/i.test(exam) ? '' : state, exam ? dd_dot(exam) : '', /назначени[яе] по листу/i.test(exam) ? '' : 'Назначения по листу.'].filter(Boolean).join(' ');
-  const neuro = /неврологическ/i.test(exam) ? '' : 'Неврологический статус: прежний.';
-  for (let i = 0; i < 24 / DD_STEP; i++) {
-    const from = new Date(`${start}T${String(DD_FIRST).padStart(2, '0')}:00:00`); from.setHours(from.getHours() + i * DD_STEP);
-    const to = new Date(from); to.setHours(to.getHours() + DD_STEP);
-    const v = windowLast(days, e.id, from.getTime(), to.getTime());
+const dd_n = (x) => parseFloat(String(x ?? '').replace(',', '.'));
+const dd_f = (n, k = 1) => String(Math.round(n * 10 ** k) / 10 ** k).replace('.', ',');
+
+function dayDiary(e, { start, days = {}, recs = [], doctor = '', plan = [], iv = null }) {
+  const st = diaryState(e), why = String(e.stateWhy || '').trim().replace(/[.\s]+$/, '');
+  let exam = String(e.exam || '').trim(), neuro = '';
+  const nm = exam.match(/неврологическ\S*\s+статус\s*:?\s*([\s\S]*)$/i);
+  if (nm) { neuro = nm[1].trim(); exam = exam.slice(0, nm.index).trim(); }
+  exam = exam.replace(/^состояние[^.]*\.\s*/i, '');
+  const v = (days[e.id] && days[e.id][start] && days[e.id][start].vent) || {};
+  const resp = /cpap|ивл|респиратор|кислород|biphasic/i.test(exam) ? '' : `Ребенок находится в условиях ${e.place || 'кувеза'}, ${respSentence(e, v, 0)}.`;
+  const feed = e.nutrition ? `На ${e.nutrition} питании.` : '';
+  const fullState = `состояние ребенка ${st}${why ? ', за счет ' + why : ''}.`;
+  const body = [resp, feed, dd_dot(exam)].filter(Boolean).join(' ');
+  const sign = doctor ? `Дежурный врач ОИТН: ${doctor}` : 'Дежурный врач ОИТН: __';
+  const mine = recs.filter(r => r.epId === e.id);
+  const entries = DD_SLOTS.map(([a, b, full], i) => {
+    const nextA = i >= 6, from = dd_at(start, a, nextA), to = b ? dd_at(start, b, nextA || i === 5) : dd_at(start, '08:00', true);
+    const lv = windowLast(days, e.id, from.getTime(), to.getTime()), sat = windowSat(days, e.id, from.getTime(), to.getTime());
+    const label = b ? `${a}-${b}` : a;
+    const vit = `${label} ЧД – ${dd_b(lv.rr)} ЧСС - ${dd_b(lv.hr)} Т-${dd_b(lv.t)} АД-${dd_bp(lv.bp)} мм.рт.ст. Sat ${dd_b(sat)}%.`;
     const inW = (iso) => iso && Date.parse(iso) >= from.getTime() && Date.parse(iso) < to.getTime();
-    const mine = recs.filter(r => r.epId === e.id);
     const ev = [...mine.filter(r => (r.kind === 'event' || r.kind === 'state') && inW(r.at)).map(r => ({ at: r.at, t: `${dd_hm(new Date(r.at))} — ${dd_low(dd_dot(r.text))}` })),
       ...mine.filter(r => r.kind === 'task' && inW(r.done)).map(r => ({ at: r.done, t: `${dd_hm(new Date(r.done))} — ${r.text}${r.result ? ': ' + r.result : ''}.` }))]
-      .sort((a, b) => (a.at < b.at ? -1 : 1)).map(x => x.t);
-    const lines = [`${ruDate(dd_iso(from))}г. ${dd_hm(from)} - ${dd_hm(to)}`, dd_vitals(e, v), body, ...ev, neuro, doctors ? `Деж врачи: ${doctors}` : ''].filter(Boolean);
-    out.push({ from: from.toISOString(), to: to.toISOString(), filled: Object.keys(v).length > 0, text: lines.join('\n') });
-  }
-  return out;
+      .sort((x, y) => (x.at < y.at ? -1 : 1)).map(x => x.t);
+    const head = i === 8 ? `За время дежурства ${fullState}` : full ? (i === 0 ? 'С' : 'За время наблюдения с') + fullState.slice(1) : DD_MID[i === 1 ? 0 : i === 2 ? 1 : 2].replace('{s}', st);
+    const feedNow = lv.feed ? `Получает энтеральное кормление по ${lv.feed} мл через ж/з.` : '';
+    const ivNow = iv && iv.mlh > 0 ? `Инфузионная терапия со скоростью ${dd_f(iv.mlh)} мл/ч.` : '';
+    const lines = [vit, [head, body, feedNow, ivNow].filter(Boolean).join(' '), ...ev,
+      `Неврологический статус: ${full && neuro ? dd_dot(neuro) : 'прежний.'}`];
+    if (i === 0) {
+      const tr = (x) => /^(продолж|начать|начат|отмен|назнач)/i.test(x) || /терапи|мг\/кг/i.test(x);
+      lines.push('В плане обследования:', 'Мониторинг показателей гемодинамики (ЧСС, АД, Sat).', ...plan.filter(x => !tr(x)).map(dd_dot));
+      const t = plan.filter(tr); if (t.length) lines.push('В плане лечения:', ...t.map(dd_dot));
+    }
+    lines.push(dd_access(e), sign);
+    return { label, from: from.toISOString(), filled: Object.keys(lv).length > 0, text: lines.join('\n') };
+  });
+  const d2 = dd_iso(dd_at(start, '08:00', true)), dol = dayNow(e, start), p = pma(e.ga, dol);
+  const sh = (days[e.id] && days[e.id][start] && days[e.id][start].sheet) || {}, sh2 = (days[e.id] && days[e.id][d2] && days[e.id][d2].sheet) || {};
+  const t0 = dd_at(start, '08:00', false).getTime(), t1 = dd_at(start, '08:00', true).getTime();
+  const po = windowSum(days, e.id, t0, t1, 'feed'), w0 = dd_n(sh.weight), w1 = dd_n(sh2.weight), uri = dd_n(sh.diuresis);
+  const kg = (w0 || w1) / 1000, sd = uri > 0 && kg > 0 ? dd_f(uri / kg / 24) : '__';
+  const wTxt = w1 ? `${w1} гр.${w0 ? ` (${w1 - w0 >= 0 ? '+' : ''}${w1 - w0} гр)` : ''}` : '__ гр.';
+  const dr = dd_dot(doctor || '__');
+  const headTxt = `К курации приступил дежурный врач ОИТН ${dr}\n\n${ruDate(start)} г. -${dol ?? '__'}-`;
+  const foot = [`Гидробаланс (24 часов): V в/в = ${iv && iv.perDay ? dd_f(iv.perDay, 0) : '__'} мл; V per/os = ${po != null ? dd_f(po) : '__'} мл; V мочи = ${dd_b(sh.diuresis)} мл;`, `СД = ${sd} мл/кг/час; Стул = ${dd_b(sh.stool)} раз(а).`,
+    `Вес на утро – ${wTxt}`, p ? `ПКВ ${p.replace('+', ' нед + ')} дн.` : '', `${ruDate(d2)} смену сдал дежурный врач ОИТН ${dr}`].filter(Boolean).join('\n\n');
+  const parts = [headTxt, ...entries.map((x, i) => (i === 6 ? `${ruDate(d2)} г.\n\n` : '') + x.text), foot];
+  return { entries, head: headTxt, foot, text: parts.join('\n\n') };
 }
 
 // Синхронизация с сервером: состояние раскладывается на отдельные записи «ключ → значение»,
@@ -1376,8 +1434,8 @@ function renderDoctor(cur) {
       <p id="dstate" class="${n.confirmed ? 'ok' : 'warn'}">${n.confirmed ? 'Подтверждено в ' + n.confirmed + ' · задачи переданы медсестре' : 'Не подтверждено — медсестра задач не увидит'}</p>
       <div class="btns"><button class="primary" id="conf">Подтвердить</button><button class="ghost" id="dcopy">Копировать</button></div>
       <p id="dmsg" class="muted"></p></div>
-    <div class="blk"><p class="h">Дневник на сутки <span class="src">по 3 часа, замеры из листа медсестры</span></p>
-      <p class="muted">Каждая запись берёт последний замер медсестры за свои 3 часа и события обхода по времени. Чего нет — «__». Проверьте перед переносом.</p>
+    <div class="blk"><p class="h">Дневник на сутки <span class="src">по образцам отделения</span></p>
+      <p class="muted">08:00 → 07:30. Витальные, кормление, вес и диурез — из листа медсестры, инфузия — из расчёта, события — из записей обхода. Чего нет — «__». Проверьте перед переносом.</p>
       <button class="primary" id="dd-go">Собрать дневник на сутки</button><div id="dd"></div></div>`;
 }
 
@@ -1487,11 +1545,15 @@ function bindImport(cur) {
 // ---------- дневник на сутки ----------
 function bindDayDiary(cur) {
   $('#dd-go').onclick = () => {
-    const e = S.eps[epIdx(cur.id)] || cur, list = dayDiary(e, { start: dayStartOf(new Date()), days: S.days, recs: S.recs, doctors: S.ward.doctors || S.me || '' });
-    $('#dd').innerHTML = list.map((x, i) => `<div class="dd-e${x.filled ? '' : ' empty'}"><pre>${esc(x.text)}</pre><button class="ghost" data-ddcopy="${i}">Копировать</button> <span class="muted" id="ddm${i}"></span></div>`).join('')
+    const e = S.eps[epIdx(cur.id)] || cur, w = curWeight(e, S.days, todayISO()), c = S.calc[cur.id] || {};
+    const iv = w && infusion({ weightG: w.g, total: c.total, enteral: c.enteral, glucose: c.glucose });
+    const R = dayDiary(e, { start: dayStartOf(new Date()), days: S.days, recs: S.recs, doctor: S.me || S.ward.doctors || '', plan: autoPlan(e), iv });
+    const box = (t, i, cls = '') => `<div class="dd-e${cls}"><pre>${esc(t)}</pre><button class="ghost" data-ddcopy="${i}">Копировать</button> <span class="muted" id="ddm${i}"></span></div>`;
+    const parts = [R.head, ...R.entries.map(x => x.text), R.foot];
+    $('#dd').innerHTML = box(R.head, 0) + R.entries.map((x, i) => box(x.text, i + 1, x.filled ? '' : ' empty')).join('') + box(R.foot, parts.length - 1)
       + '<div class="btns"><button class="ghost" id="dd-all">Копировать все</button></div><p id="ddma" class="muted"></p>';
-    card_all('[data-ddcopy]').forEach(b => b.onclick = () => copyText(list[+b.dataset.ddcopy].text, '#ddm' + b.dataset.ddcopy));
-    $('#dd-all').onclick = () => copyText(list.map(x => x.text).join('\n\n'), '#ddma');
+    card_all('[data-ddcopy]').forEach(b => b.onclick = () => copyText(parts[+b.dataset.ddcopy], '#ddm' + b.dataset.ddcopy));
+    $('#dd-all').onclick = () => copyText(R.text, '#ddma');
   };
 }
 
