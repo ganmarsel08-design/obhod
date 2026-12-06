@@ -136,6 +136,8 @@ em.w{background:var(--abg);color:var(--a)}em.d{background:transparent;color:var(
 .vdl{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--mut)}.vdl input{width:auto;min-height:36px}
 .daybar{background:var(--abg)}
 .strip{position:relative}
+#hr-h{font:inherit;font-size:16px;min-height:40px;width:100%;border:1px solid var(--line);border-radius:10px;background:var(--paper);color:var(--ink)}
+#hr-list li{font-size:14px}
 </style>
 </head>
 <body data-role="doctor">
@@ -915,6 +917,76 @@ function docxBytes(sheets) {
 }
 
 
+// Почасовые замеры медсестры: ЧСС, ЧД, SpO₂, АД, t°, диурез, кормление.
+// В дневник уходит последний замер и разброс за 24 часа; диурез — сумма.
+const HOURLY = [['hr', 'ЧСС', ''], ['rr', 'ЧД', ''], ['spo2', 'SpO₂', '%'], ['bp', 'АД', ''], ['t', 't°', ''], ['diuresis', 'диурез', ' мл'], ['feed', 'кормление', ' мл']];
+const vt_range = ['hr', 'rr', 'spo2', 't'];
+const vt_num = (x) => parseFloat(String(x ?? '').replace(',', '.'));
+const vt_fmt = (n) => String(Math.round(n * 10) / 10).replace('.', ',');
+const vt_has = (x) => String(x ?? '').trim() !== '';
+const hh = (h) => String(h).padStart(2, '0');
+
+function putHour(days, id, date, h, vals) {
+  const d = days[id] || (days[id] = {}), r = d[date] || (d[date] = {}), sh = r.sheet || (r.sheet = {});
+  const hs = sh.hours || (sh.hours = {}), cur = hs[hh(h)] || {};
+  for (const [k, v] of Object.entries(vals)) if (vt_has(v)) cur[k] = String(v).trim(); else delete cur[k];
+  if (Object.keys(cur).length) hs[hh(h)] = cur; else delete hs[hh(h)];
+  return days;
+}
+
+function vt_entries(days, id, fromMs, toMs) {
+  const out = [];
+  for (const [date, r] of Object.entries(days[id] || {})) {
+    for (const [h, vals] of Object.entries((r.sheet && r.sheet.hours) || {})) {
+      const ms = new Date(`${date}T${hh(h)}:00:00`).getTime();
+      if (ms > fromMs && ms <= toMs) out.push({ ms, vals });
+    }
+  }
+  return out.sort((a, b) => a.ms - b.ms);
+}
+function vt_summary(list) {
+  const s = { n: list.length };
+  for (const [k] of HOURLY) {
+    const xs = list.filter(e => vt_has(e.vals[k]));
+    if (!xs.length) continue;
+    const o = { last: xs[xs.length - 1].vals[k] };
+    if (vt_range.includes(k)) { const ns = xs.map(e => vt_num(e.vals[k])).filter(n => !isNaN(n)); if (ns.length) { o.min = Math.min(...ns); o.max = Math.max(...ns); } }
+    if (k === 'diuresis' || k === 'feed') o.sum = xs.reduce((a, e) => a + (vt_num(e.vals[k]) || 0), 0);
+    s[k] = o;
+  }
+  return s;
+}
+const vitals24 = (days, id, now) => { const t = (now || new Date()).getTime(); return vt_summary(vt_entries(days, id, t - 864e5, t)); };
+
+// Подставляет сводку в лист за сутки; то, что медсестра вписала вручную, не трогается.
+function withHours(sheet, v) {
+  const s = { ...(sheet || {}) };
+  if (!v || !v.n) return s;
+  for (const [k] of HOURLY) {
+    const o = v[k]; if (!o || vt_has(s[k])) continue;
+    if (k === 'diuresis') s[k] = vt_fmt(o.sum);
+    else if (o.min !== undefined && o.min !== o.max) s[k] = `${o.last} (${vt_fmt(o.min)}–${vt_fmt(o.max)})`;
+    else s[k] = String(o.last);
+  }
+  return s;
+}
+
+// Копия дней ребёнка, где лист каждого календарного дня дополнен сводкой его часов (для Word и календаря).
+function daysWithHours(days, id) {
+  const out = {};
+  for (const [date, r] of Object.entries(days[id] || {})) {
+    const from = new Date(`${date}T00:00:00`).getTime() - 1;
+    out[date] = r.sheet && r.sheet.hours ? { ...r, sheet: withHours(r.sheet, vt_summary(vt_entries({ x: { [date]: r } }, 'x', from, from + 864e5))) } : r;
+  }
+  return out;
+}
+
+function hourRows(days, id, date) {
+  const hs = (((days[id] || {})[date] || {}).sheet || {}).hours || {};
+  return Object.keys(hs).sort().reverse().map(h => ({ h, vals: hs[h],
+    text: HOURLY.filter(([k]) => vt_has(hs[h][k])).map(([k, l, u]) => `${l} ${hs[h][k]}${u}`).join(', ') }));
+}
+
 // Синхронизация с сервером: состояние раскладывается на отдельные записи «ключ → значение»,
 // чтобы врач и медсестра правили разные записи и не затирали друг друга.
 // Удаление — запись со значением null (её видят все телефоны при следующем обновлении).
@@ -990,6 +1062,7 @@ const maxStamp = (rows, cur) => rows.reduce((m, r) => (r.updated_at > m ? r.upda
 
 
 
+
 // Стартовый список отделения встраивается при сборке (build.mjs --seed); без него — демо на выдуманных детях.
 const SEED = globalThis.OBHOD_SEED || null;
 // Адрес общей базы встраивается при сборке (build.mjs --server); тогда данные берутся с сервера, а не из списка.
@@ -1055,7 +1128,7 @@ function stateText(cur) {
 }
 function diaryText(cur) {
   const n = note(cur.id), t = todayISO(), pv = prevOf(cur.id), e = S.eps[epIdx(cur.id)] || cur;
-  return fullDiary(e, { today: t, sheet: dayOf(cur.id, t).sheet, vent: dayOf(cur.id, t).vent, prevVent: pv && pv.vent,
+  return fullDiary(e, { today: t, sheet: withHours(dayOf(cur.id, t).sheet, vitals24(S.days, cur.id, new Date())), vent: dayOf(cur.id, t).vent, prevVent: pv && pv.vent,
     prevSheet: pv && pv.sheet, counters: e.counters, sel: new Set(n.sel), extra: n.extra, me: S.me || '' });
 }
 function autoPlan(cur) {
@@ -1063,7 +1136,8 @@ function autoPlan(cur) {
   const p = planParts({ ...e, abx: e.abx.map(a => ({ ...a, day: abxDay(a, t) })) }, new Set(n.sel));
   return n.extra && n.extra.trim() ? [...p, n.extra.trim()] : p;
 }
-function obsFor(e) { return obsSheet(e, S.days, todayISO(), { plan: autoPlan(e) }); }
+const daysH = (e) => ({ ...S.days, [e.id]: daysWithHours(S.days, e.id) });
+function obsFor(e) { return obsSheet(e, daysH(e), todayISO(), { plan: autoPlan(e) }); }
 function downloadDocx(sheets, name, msgSel) {
   try {
     const url = URL.createObjectURL(new Blob([docxBytes(sheets)], { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' }));
@@ -1205,7 +1279,7 @@ function dayStrip() {
     <label class="vdl">Другая дата <input id="vd" type="date" value="${viewDate}" max="${t}"></label>`;
 }
 function renderDay(cur, date) {
-  const t = todayISO(), d = dayOf(cur.id, date), pd = prevDate(S.days, cur.id, date), pv = pd ? (S.days[cur.id][pd].vent || {}) : {};
+  const t = todayISO(), d = daysWithHours(S.days, cur.id)[date] || {}, pd = prevDate(S.days, cur.id, date), pv = pd ? (S.days[cur.id][pd].vent || {}) : {};
   const v = d.vent || {}, ob = d.obs || {}, lab = ob.lab || {};
   const recs = S.recs.filter(r => r.epId === cur.id && (dayLocal(r.at) === date || (r.done && dayLocal(r.done) === date))).sort((a, b) => (a.at < b.at ? -1 : 1));
   const row = (title, txt) => (txt ? `<div class="blk"><p class="h">${title}</p><p class="pre">${esc(txt)}</p></div>` : '');
@@ -1223,6 +1297,28 @@ function renderDay(cur, date) {
     ${any ? '' : '<div class="blk"><p class="muted">За этот день по этому ребёнку записей нет.</p></div>'}`;
 }
 
+// ---------- почасовые замеры медсестры ----------
+function hourBlock(cur) {
+  const t = todayISO(), h0 = hh(new Date().getHours()), rows = hourRows(S.days, cur.id, t);
+  const cur0 = (rows.find(r => r.h === h0) || {}).vals || {};
+  const sum = nurseSummary(withHours({}, vitals24(S.days, cur.id, new Date())));
+  return `<div class="blk"><p class="h">Замеры по часам <span class="src">в дневник: последний и разброс за 24 ч</span></p>
+    <div class="sheet"><label>Час<select id="hr-h">${Array.from({ length: 24 }, (_, i) => hh(i)).map(x => `<option value="${x}"${x === h0 ? ' selected' : ''}>${x}:00</option>`).join('')}</select></label>
+      ${HOURLY.map(([k, l, u]) => `<label>${l}${u ? ',' + u : ''}<input data-hv="${k}" value="${esc(cur0[k] || '')}"${k === 'bp' ? '' : ' inputmode="decimal"'}></label>`).join('')}</div>
+    <div class="btns"><button class="primary" id="hr-ok">Записать замер</button></div>
+    <p id="hr-sum" class="muted">${sum ? 'За 24 ч: ' + esc(sum) : 'Замеров за 24 часа нет'}</p>
+    <ul class="tl" id="hr-list">${rows.map(r => `<li><button class="link" data-hrow="${r.h}">${r.h}:00</button> ${esc(r.text)}</li>`).join('')}</ul></div>`;
+}
+function bindHours(cur) {
+  const fill = (h) => { const r = hourRows(S.days, cur.id, todayISO()).find(x => x.h === h), v = r ? r.vals : {}; $('#hr-h').value = h; card_all('[data-hv]').forEach(i => { i.value = v[i.dataset.hv] || ''; }); };
+  $('#hr-h').onchange = (ev) => fill(ev.target.value);
+  card_all('[data-hrow]').forEach(b => b.onclick = () => fill(b.dataset.hrow));
+  $('#hr-ok').onclick = () => {
+    const vals = {}; card_all('[data-hv]').forEach(i => { vals[i.dataset.hv] = i.value; });
+    putHour(S.days, cur.id, todayISO(), $('#hr-h').value, vals); save(); render();
+  };
+}
+
 // ---------- обход фразой: событие / состояние / задача ----------
 const RD_KINDS = [['event', 'Событие'], ['state', 'Состояние'], ['task', 'Задача'], ['', 'Не записывать']];
 const rd_rows = {}; // разобранные, но ещё не подтверждённые строки по эпизодам; черновик — сама фраза в note.phrase
@@ -1234,7 +1330,7 @@ function roundBlock(cur) {
   const ev = eventsSince(S.recs, cur.id, since), st = stateToday(S.recs, cur.id, dayStart), wait = waitingFor(S.recs, cur.id);
   const done = S.recs.filter(r => r.epId === cur.id && r.kind === 'task' && r.done && r.done >= dayStart);
   const d = dayOf(cur.id, t), pv = (prevOf(cur.id) || {}).vent;
-  const auto = [[ventLine(cur.support, d.vent || {}, pv), 'дыхание'], [nurseSummary(d.sheet), 'лист медсестры']].filter(([x]) => x);
+  const auto = [[ventLine(cur.support, d.vent || {}, pv), 'дыхание'], [nurseSummary(withHours(d.sheet, vitals24(S.days, cur.id, new Date()))), 'лист медсестры, 24 ч']].filter(([x]) => x);
   const li = (r) => `<li>${esc(r.text)} <small>${rd_meta(r)}</small></li>`;
   return `<div class="blk round"><p class="h">Обход фразой <span class="src">разбор на телефоне, ничего не уходит наружу</span></p>
     <textarea id="ph-text" rows="3" placeholder="Например: ночью было два апноэ, сейчас на CPAP, после обхода взять КЩС">${esc(n.phrase || '')}</textarea>
@@ -1305,7 +1401,7 @@ function calcBlock(cur) {
 
 function renderNurse(cur) {
   const sh = dayOf(cur.id, todayISO()).sheet || {}, ps = (prevOf(cur.id) || {}).sheet || {}, tasks = S.tasks.filter(x => x.epId === cur.id);
-  const auto = nurseAuto(cur, todayISO());
+  const auto = nurseAuto(cur, todayISO()), v24 = withHours({}, vitals24(S.days, cur.id, new Date()));
   const n = S.notes[cur.id];
   return `${head(cur)}
     <div class="blk"><p class="h">Задачи от врача ${n && n.confirmed ? `<span class="src">обход ${n.confirmed}</span>` : ''}</p>
@@ -1314,9 +1410,10 @@ function renderNurse(cur) {
         return `<div class="task k${x.step}"><div><b>${esc(x.title)}</b><small>${STEPS[x.kind][x.step]}</small></div>
           ${next ? `<button class="chip on" data-adv="${esc(x.id)}">${esc(next)}</button>` : '<span class="done">готово</span>'}</div>`;
       }).join('') : '<p class="muted">Врач ещё не подтвердил обход по этому ребёнку.</p>'}</div>
+    ${hourBlock(cur)}
     <div class="blk"><p class="h">Мой лист за сутки <span class="src">врач видит это в карточке</span></p>
       <div class="sheet">${SHEET_FIELDS.map(([k, label, unit]) => `<label>${label}${unit ? ',' + unit.replace(/^ /, ' ') : ''}
-        <input data-sheet="${k}" value="${esc(sh[k] || '')}" placeholder="${esc(ps[k] || '')}" ${['weight', 'hr', 'rr', 'spo2', 'diuresis', 'feed', 'apnea'].includes(k) ? 'inputmode="decimal"' : ''}></label>`).join('')}</div>
+        <input data-sheet="${k}" value="${esc(sh[k] || '')}" placeholder="${esc(v24[k] || ps[k] || '')}" ${['weight', 'hr', 'rr', 'spo2', 'diuresis', 'feed', 'apnea'].includes(k) ? 'inputmode="decimal"' : ''}></label>`).join('')}</div>
       <p id="saved" class="muted">${nurseSummary(sh) ? 'Сохранено на этом устройстве' : 'Заполните то, что обычно пишете в свой лист. Серым — вчерашнее.'}</p>
       <details data-key="nx"${isOpenSec('nx', false)}><summary>Остальные строки бумажного листа</summary>
         <p class="muted">ПВК, ЦВК, зонд, ЭТТ и антибиотики заполняются сами из карточки врача; впишите, только если нужно иначе.</p>
@@ -1435,11 +1532,12 @@ function bindCard(cur) {
     };
   } else if (S.role === 'nurse') {
     card.querySelectorAll('[data-adv]').forEach(b => b.onclick = () => { S.tasks = advance(S.tasks, b.dataset.adv); save(); render(); });
+    bindHours(cur);
     card.querySelectorAll('[data-sheet]').forEach(inp => inp.oninput = () => {
       sheet(cur.id)[inp.dataset.sheet] = inp.value; save();
       $('#saved').textContent = 'Сохранено на этом устройстве';
     });
-    $('#nursedl').onclick = () => { const e = S.eps[epIdx(cur.id)]; downloadDocx([nurseSheet(e, S.days, todayISO())], `Лист медсестры ${e.id} койка ${e.bed} ${ruDate(todayISO())}.docx`, '#nursemsg'); };
+    $('#nursedl').onclick = () => { const e = S.eps[epIdx(cur.id)]; downloadDocx([nurseSheet(e, daysH(e), todayISO())], `Лист медсестры ${e.id} койка ${e.bed} ${ruDate(todayISO())}.docx`, '#nursemsg'); };
   }
 }
 
@@ -1495,7 +1593,7 @@ function render() {
 
 function bindShift() {
   $('#copy').onclick = () => copyText($('#htext').textContent, '#cmsg');
-  $('#nurseall').onclick = () => downloadDocx(Object.values(bedMap(S.eps)).sort((a, b) => a.bed - b.bed).map(e => nurseSheet(e, S.days, todayISO())), `Листы медсестры ${ruDate(todayISO())}.docx`, '#nurseallmsg');
+  $('#nurseall').onclick = () => downloadDocx(Object.values(bedMap(S.eps)).sort((a, b) => a.bed - b.bed).map(e => nurseSheet(e, daysH(e), todayISO())), `Листы медсестры ${ruDate(todayISO())}.docx`, '#nurseallmsg');
   $('#obsall').onclick = () => downloadDocx(Object.values(bedMap(S.eps)).sort((a, b) => a.bed - b.bed).map(obsFor), `Листы наблюдения ${ruDate(todayISO())}.docx`, '#obsallmsg');
   $('#scopy').onclick = () => copyText($('#stext').textContent, '#smsg');
   $('#docs').oninput = (ev) => { S.ward.doctors = ev.target.value; save(); $('#stext').textContent = summaryText(); };
