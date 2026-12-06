@@ -1380,6 +1380,72 @@ function makeLog({ epId, by, what, now }) {
 }
 const logFor = (logs, epId) => (logs || []).filter(x => x.epId === epId).sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
 
+// Расчёт парентерального питания по схеме отделения (логика — как в Excel-программе ОИТ, лист TABLES):
+// основа — глюкоза 10%, Аминовен 10%, Смофлипид 20% отдельно, кальция глюконат 10% всегда (мл/кг),
+// электролиты (кроме кальция) — с 4-х суток жизни, глюкоза 40% — только если врач включил (гипогликемия).
+// Константы растворов и осмолярности — из справочника той же таблицы.
+const PN = {
+  g10: 0.1, g40: 0.4, aa: 0.1, fat: 0.2,          // г/мл
+  caMg: 9.3,                                      // мг Ca в 1 мл Ca глюконата 10%
+  na: 1.711, k: 0.537, mg: 1.01,                  // ммоль/мл: NaCl 10%, KCl 4%, MgSO₄ 25%
+  osm: { aa: 885, ca: 680, na: 3418, k: 1074, mg: 4065 }, // мОсм/л растворов
+  kcal: { glu: 3.4, aa: 4, fatMl: 2 },
+};
+const pn_n = (x) => { const v = parseFloat(String(x ?? '').replace(',', '.')); return isNaN(v) ? 0 : v; };
+const pn_f = (x, k = 1) => String(Math.round(x * 10 ** k) / 10 ** k).replace('.', ',');
+
+function pnCalc(o) {
+  const kg = pn_n(o.weightG) / 1000, total = pn_n(o.total);
+  if (!kg || !total) return null;
+  const warn = [], notes = [], ml = { g10: 0, g40: 0, w: 0, aa: 0, ca: 0, na: 0, k: 0, mg: 0, fat: 0 };
+  const perDay = total * kg, ent = pn_n(o.enteralMl), drugs = pn_n(o.drugs);
+  const ivMl = Math.max(0, perDay - ent);
+  if (ent > perDay) warn.push('Объём энтерального питания больше заданной потребности в жидкости.');
+  const fatH = pn_n(o.fatHours) || 24;
+  ml.fat = pn_n(o.fat) * kg / PN.fat;
+  if (pn_n(o.fat) / fatH > 0.15) warn.push('Скорость введения жиров больше 0,15 г/кг/час!');
+  const mainMl = ivMl - drugs - ml.fat;
+  ml.aa = pn_n(o.aa) * kg / PN.aa;
+  ml.ca = pn_n(o.ca) * kg;
+  const early = (o.dol || 0) <= 3 && !o.lytes;
+  if (early && (pn_n(o.na) || pn_n(o.k) || pn_n(o.mg))) notes.push('Электролиты не добавлены: 1–3-и сутки жизни (кроме кальция).');
+  if (!early) { ml.na = pn_n(o.na) * kg / PN.na; ml.k = pn_n(o.k) * kg / PN.k; ml.mg = pn_n(o.mg) * kg / PN.mg; }
+  const rest = mainMl - ml.aa - ml.ca - ml.na - ml.k - ml.mg;
+  const base = { kg, perDay, ent, drugs, ivMl, mainMl, ml, warn, notes, fatHours: fatH };
+  if (mainMl <= 0 || rest < 0) return { ...base, error: 'Компоненты не помещаются в объём основного раствора — уменьшите потребности или увеличьте объём.' };
+  const gir = pn_n(o.gir), use10 = o.glu10 !== false;
+  if (!gir) { if (use10) ml.g10 = rest; else ml.w = rest; }
+  else {
+    const G = gir * kg * 1440 / 1000;
+    if (use10 && G <= PN.g10 * rest) { ml.g10 = G / PN.g10; ml.w = rest - ml.g10; }
+    else if (use10 && o.glu40) {
+      ml.g40 = (G - PN.g10 * rest) / (PN.g40 - PN.g10); ml.g10 = rest - ml.g40;
+      if (ml.g10 < 0) return { ...base, error: 'Заданная скорость глюкозы недостижима в этом объёме.' };
+    } else if (use10) { ml.g10 = rest; notes.push('Заданная скорость глюкозы недостижима на глюкозе 10% без 40%.'); }
+    else { ml.g40 = G / PN.g40; ml.w = rest - ml.g40; if (ml.w < 0) return { ...base, error: 'Заданная скорость глюкозы недостижима в этом объёме.' }; }
+  }
+  const gG = ml.g10 * PN.g10 + ml.g40 * PN.g40, aaG = ml.aa * PN.aa;
+  const osmTotal = gG / 180 * 1000 + ml.aa * PN.osm.aa / 1000 + ml.ca * PN.osm.ca / 1000 + ml.na * PN.osm.na / 1000 + ml.k * PN.osm.k / 1000 + ml.mg * PN.osm.mg / 1000;
+  const osm = osmTotal / mainMl * 1000, conc = gG / mainMl * 100;
+  if (!o.central && conc > 12.5) warn.push('Концентрация глюкозы > 12,5% — нужен центральный катетер!');
+  if (!o.central && osm > 900) warn.push('Высокая осмолярность раствора — желательно центральный катетер!');
+  const kcal = gG * PN.kcal.glu + aaG * PN.kcal.aa + ml.fat * PN.kcal.fatMl;
+  return { ...base, gG, aaG, fatG: ml.fat * PN.fat, gir: gG * 1000 / kg / 1440, conc, osm, kcalKg: kcal / kg,
+    npc: aaG ? (gG * PN.kcal.glu + ml.fat * PN.kcal.fatMl) / aaG : null, rateMain: mainMl / 24, rateFat: ml.fat / fatH, caMgKg: ml.ca * PN.caMg / kg };
+}
+
+const PN_NAMES = [['g10', 'Глюкоза 10%'], ['g40', 'Глюкоза 40%'], ['aa', 'Аминовен 10%'], ['ca', 'Кальция глюконат 10%'], ['na', 'NaCl 10%'], ['k', 'KCl 4%'], ['mg', 'Магния сульфат 25%'], ['w', 'Вода для инъекций']];
+function pnText(r) {
+  if (!r) return '';
+  if (r.error) return r.error;
+  const L = PN_NAMES.filter(([k]) => r.ml[k] >= 0.05).map(([k, l]) => `${l} — ${pn_f(r.ml[k])} мл`);
+  L.push(`Итого ${pn_f(r.mainMl)} мл, ${pn_f(r.rateMain)} мл/ч (24 ч)`);
+  if (r.ml.fat >= 0.05) L.push(`Смофлипид 20% — ${pn_f(r.ml.fat)} мл, ${pn_f(r.rateFat)} мл/ч (${pn_f(r.fatHours, 0)} ч)`);
+  L.push(`СУГ ${pn_f(r.gir)} мг/кг/мин · глюкоза в растворе ${pn_f(r.conc)}% · осмолярность ${pn_f(r.osm, 0)} мОсм/л · ${pn_f(r.kcalKg, 0)} ккал/кг парентерально`
+    + (r.ml.ca ? ` · Ca ${pn_f(r.caMgKg)} мг/кг` : '') + (r.npc ? ` · небелковых ${pn_f(r.npc, 0)} ккал/г белка` : ''));
+  return [...L, ...r.notes, ...r.warn].join('\n');
+}
+
 // Синхронизация с сервером: состояние раскладывается на отдельные записи «ключ → значение»,
 // чтобы врач и медсестра правили разные записи и не затирали друг друга.
 // Удаление — запись со значением null (её видят все телефоны при следующем обновлении).
@@ -1463,6 +1529,7 @@ function applyRemote(base, rows, pendingKeys) {
 }
 
 const maxStamp = (rows, cur) => rows.reduce((m, r) => (r.updated_at > m ? r.updated_at : m), cur || '');
+
 
 
 
@@ -1572,13 +1639,17 @@ function obsBlock(cur) {
     <label>Обследование: результаты, проблемы, динамика<textarea data-obs="find" rows="3" placeholder="${esc(cur.results || 'по умолчанию — из «Сделано и результаты»')}">${esc(o.find || '')}</textarea></label>
     <div class="btns"><button class="primary" id="obsdl">Скачать лист наблюдения</button></div><p id="obsmsg" class="muted"></p></details></div>`;
 }
-function calcText(cur) {
-  const c = S.calc[cur.id] || {}, w = curWeight(cur, S.days, todayISO());
-  const r = w && infusion({ weightG: w.g, total: c.total, enteral: c.enteral, glucose: c.glucose });
-  if (!r) return 'Введите общий объём';
-  return `Всего ${fmt(r.perDay)} мл/сут · энтерально ${fmt(r.ent)} мл/сут · инфузия ${fmt(r.iv)} мл/сут = ${fmt(r.mlh, 2)} мл/ч`
-    + (r.gir != null ? ` · скорость поступления глюкозы ${fmt(r.gir)} мг/кг/мин` : '');
+// Парентеральное питание по схеме отделения (src/pn.js)
+const isCentral = (e) => (e.counters || []).some(c => /ЦВК|PICC|Пупочный венозный/.test(c.kind));
+function pnFor(cur) {
+  const c = S.calc[cur.id] || {}, e = S.eps[epIdx(cur.id)] || cur, w = curWeight(e, S.days, todayISO());
+  if (!w) return null;
+  const kg = w.g / 1000, num = (x) => parseFloat(String(x ?? '').replace(',', '.')) || 0;
+  return pnCalc({ weightG: w.g, total: c.total, enteralMl: num(c.enteral) * kg, drugs: c.drugs, aa: c.aa, fat: c.fat, fatHours: c.fatHours,
+    ca: c.ca === undefined || c.ca === '' ? 2 : c.ca, na: c.na, k: c.k, mg: c.mg, gir: c.gir, glu40: !!c.glu40, lytes: !!c.lytes,
+    dol: dayNow(e, todayISO()), central: isCentral(e) });
 }
+function calcText(cur) { const r = pnFor(cur); return r ? pnText(r) : 'Введите общий объём (нужна масса ребёнка)'; }
 
 // ---------- шапка, сводка, табло ----------
 function renderTop() {
@@ -1835,8 +1906,7 @@ function logBlock(cur) {
 // ---------- дневник на сутки ----------
 function bindDayDiary(cur) {
   $('#dd-go').onclick = () => {
-    const e = S.eps[epIdx(cur.id)] || cur, w = curWeight(e, S.days, todayISO()), c = S.calc[cur.id] || {};
-    const iv = w && infusion({ weightG: w.g, total: c.total, enteral: c.enteral, glucose: c.glucose });
+    const e = S.eps[epIdx(cur.id)] || cur, pr = pnFor(cur), iv = pr && !pr.error ? { mlh: pr.rateMain } : null;
     const R = dayDiary(e, { start: dayStartOf(new Date()), days: S.days, recs: S.recs, doctor: S.me || S.ward.doctors || '', plan: autoPlan(e), iv });
     const box = (t, i, cls = '') => `<div class="dd-e${cls}"><pre>${esc(t)}</pre><button class="ghost" data-ddcopy="${i}">Копировать</button> <span class="muted" id="ddm${i}"></span></div>`;
     const parts = [R.head, ...R.entries.map(x => x.text), R.foot, R.table];
@@ -1964,12 +2034,19 @@ function planBlock(cur) {
       <input id="p-date" type="date" value="${t}" aria-label="Дата"><button id="p-add" class="ghost">Добавить</button></div><p id="p-err" class="err"></p></details></div>`;
 }
 function calcBlock(cur) {
-  const c = S.calc[cur.id] || {}, w = curWeight(cur, S.days, todayISO());
-  const f = [['total', 'Общий объём, мл/кг/сут'], ['enteral', 'Энтерально, мл/кг/сут'], ['glucose', 'Глюкоза, %']];
-  return `<div class="blk"><details data-key="calc"${isOpenSec('calc', false)}><summary>Расчёт инфузии</summary>
-    <div class="sheet">${f.map(([k, l]) => `<label>${l}<input data-calc="${k}" inputmode="decimal" value="${esc(c[k] || '')}"></label>`).join('')}</div>
-    <p id="calc-out"><b>${esc(calcText(cur))}</b></p>
-    <p class="muted">Только арифметика по введённым цифрам и массе ${w ? w.g + ' г' : '— масса не указана'}. Глюкоза считается для всего объёма инфузии. Состав ПП — по вашему калькулятору.</p></details></div>`;
+  const c = S.calc[cur.id] || {}, e = S.eps[epIdx(cur.id)] || cur, w = curWeight(e, S.days, todayISO()), dol = dayNow(e, todayISO());
+  const f = [['total', 'Общий объём, мл/кг/сут'], ['enteral', 'Энтерально, мл/кг/сут'], ['drugs', 'Препараты и растворители, мл/сут'],
+    ['aa', 'Аминовен 10%: белок, г/кг'], ['fat', 'Смофлипид 20%: жиры, г/кг'], ['fatHours', 'Жиры за, ч'], ['ca', 'Ca глюконат 10%, мл/кг'],
+    ['na', 'Na, ммоль/кг'], ['k', 'K, ммоль/кг'], ['mg', 'Mg, ммоль/кг'], ['gir', 'СУГ, мг/кг/мин (если нужна точно)']];
+  const ph = { ca: '2', fatHours: '24' };
+  return `<div class="blk"><details data-key="calc"${isOpenSec('calc', false)}><summary>Расчёт инфузии и ПП</summary>
+    <p class="muted">Основа — глюкоза 10%, остаток раствора заполняется ею. Кальций 2 мл/кг по умолчанию. Электролиты, кроме кальция, — с 4-х суток (сейчас ${dol}-е). Масса ${w ? w.g + ' г' : 'не указана'}, доступ ${isCentral(e) ? 'центральный' : 'периферический'}.</p>
+    <div class="sheet">${f.map(([k, l]) => `<label>${l}<input data-calc="${k}" inputmode="decimal" value="${esc(c[k] ?? '')}" placeholder="${ph[k] || ''}"></label>`).join('')}</div>
+    <label class="imr"><input type="checkbox" data-calcb="glu40"${c.glu40 ? ' checked' : ''}><span>Добавить глюкозу 40% до заданной СУГ (гипогликемия)</span></label>
+    <label class="imr"><input type="checkbox" data-calcb="lytes"${c.lytes ? ' checked' : ''}><span>Электролиты раньше 4-х суток</span></label>
+    <pre id="calc-out" class="sm">${esc(calcText(cur))}</pre>
+    <button class="ghost" id="calc-copy">Копировать назначение</button> <span id="calc-msg" class="muted"></span>
+    <p class="muted">Арифметика по введённым цифрам; константы растворов — из таблицы отделения. Проверяйте перед назначением.</p></details></div>`;
 }
 
 function renderNurse(cur) {
@@ -2089,8 +2166,12 @@ function bindCard(cur) {
     });
     card.querySelectorAll('[data-calc]').forEach(inp => inp.oninput = () => {
       (S.calc[cur.id] || (S.calc[cur.id] = {}))[inp.dataset.calc] = inp.value; save();
-      $('#calc-out').innerHTML = '<b>' + esc(calcText(cur)) + '</b>';
+      $('#calc-out').textContent = calcText(cur);
     });
+    card.querySelectorAll('[data-calcb]').forEach(inp => inp.onchange = () => {
+      (S.calc[cur.id] || (S.calc[cur.id] = {}))[inp.dataset.calcb] = inp.checked; save(); $('#calc-out').textContent = calcText(cur);
+    });
+    $('#calc-copy').onclick = () => copyText($('#calc-out').textContent, '#calc-msg');
     $('#watch').oninput = (ev) => { const i = epIdx(cur.id); S.eps[i] = { ...S.eps[i], watch: ev.target.value }; save(); };
     $('#p-add').onclick = () => {
       const what = $('#p-what').value.trim(), date = $('#p-date').value;
