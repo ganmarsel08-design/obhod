@@ -316,7 +316,7 @@ function advance(tasks, id) {
 
 const SHEET_FIELDS = [
   ['weight', 'масса', ' г'], ['hr', 'ЧСС', ''], ['rr', 'ЧД', ''], ['spo2', 'SpO₂', '%'], ['bp', 'АД', ''], ['t', 't°', ''],
-  ['diuresis', 'диурез', ' мл'], ['stool', 'стул', ''], ['vomit', 'срыгивания/рвота', ''], ['feed', 'питание', ' мл'],
+  ['diuresis', 'диурез', ' мл'], ['stool', 'стул', ''], ['vomit', 'срыгивание', ''], ['feed', 'гр. молоко', ' мл'],
   ['apnea', 'апноэ', ''], ['suction', 'санация', ''], ['position', 'положение', ''],
 ];
 
@@ -549,6 +549,7 @@ function fullDiary(e, x) {
     `Ребенок находится в условиях ${e.place || 'кувеза'}, ${respSentence(e, v, ivlDay)}.`];
   if (e.nutrition) body.push(`На ${e.nutrition} питании.`);
   if (tv(sh, 'feed')) body.push(`Получает энтеральное кормление по ${tv(sh, 'feed')} мл.`);
+  if (tv(sh, 'formula')) body.push(`Получает смесь по ${tv(sh, 'formula')} мл.`);
 
   const labs = [...new Set([...planLabs(ec, x.sel)])];
   const cont = ec.abx.filter(a => a.action === 'cont'), start = ec.abx.filter(a => a.action === 'new'), stop = ec.abx.filter(a => a.action === 'stop');
@@ -677,7 +678,10 @@ function obsSheet(ep, days, today, extra = {}) {
     ['ЖКТ: питание, срыгивания, стул', col(r => {
       const sh = r.sheet || {}, p = [];
       if (ob_tv(sh, 'feed')) p.push(`энтерально по ${ob_tv(sh, 'feed')} мл`);
-      if (ob_tv(sh, 'vomit')) p.push(`срыгивания/рвота: ${ob_tv(sh, 'vomit')}`);
+      if (ob_tv(sh, 'formula')) p.push(`смесь по ${ob_tv(sh, 'formula')} мл`);
+      if (ob_tv(sh, 'vomit')) p.push(`срыгивание: ${ob_tv(sh, 'vomit')}`);
+      if (ob_tv(sh, 'emesis')) p.push(`рвота: ${ob_tv(sh, 'emesis')}`);
+      if (ob_tv(sh, 'bloat')) p.push(`вздутие: ${ob_tv(sh, 'bloat')}`);
       if (ob_tv(sh, 'stool')) p.push(`стул ${ob_tv(sh, 'stool')}`);
       if (ob_tv(r.obs, 'gi')) p.push(ob_tv(r.obs, 'gi'));
       return p.join(', ');
@@ -692,11 +696,60 @@ function obsSheet(ep, days, today, extra = {}) {
     ['Обследование: результаты, проблемы, динамика', col((r, d, t) => ob_tv(r.obs, 'find') || (t ? [ep.results, ep.events].map(x => String(x || '').trim()).filter(Boolean).join('. ') : ''))],
     ['План: обследование, лечение', col((r, d, t) => (t && extra.plan && extra.plan.length ? extra.plan.join('\n') : ob_tv(r.obs, 'plan')))],
   ];
+  const title = ob_title(ep);
+  return { heading: 'ЛИСТ НАБЛЮДЕНИЯ ВРАЧА', title, dates, rows, w0: 2100, heights: [0, 1500, 1300, 1300, 1500, 1100, 2600, 2200, 2400] };
+}
+
+function ob_title(ep) {
   const b = ob_birthOf(ep);
-  const title = [ep.name || '', ep.id, ep.bed ? `койка ${ep.bed}` : '', `Ds: ${ep.dxFull || ep.diagnosis || '—'}`,
+  return [ep.name || '', ep.id, ep.bed ? `койка ${ep.bed}` : '', `Ds: ${ep.dxFull || ep.diagnosis || '—'}`,
     ep.ga ? `срок ${ep.ga} нед` : '', ep.birthWeight ? `масса при рождении ${ep.birthWeight} г` : '', b ? `д/р ${ruDate(b)}` : '']
     .filter(Boolean).join(' · ');
-  return { title, dates, rows };
+}
+
+// ---- Лист наблюдения медсестры (приём-сдача смены), строки как в бумажном бланке ----
+const NURSE_EXTRA = [['counsel', 'Консультирование матери'], ['retract', 'Втяжение'], ['grunt', 'Стонущий выдох'], ['seizures', 'Судороги'],
+  ['skin', 'Цвет кожи'], ['cap', 'Симптом белого пятна'], ['formula', 'Смесь, мл'], ['emesis', 'Рвота'], ['bloat', 'Вздутие живота'],
+  ['kangaroo', 'Кенгуру'], ['bath', 'Купание'], ['photo', 'Фототерапия'], ['incT', 'Инкубатор: t°'], ['incH', 'Инкубатор: влажность'],
+  ['tube', 'Зонд: постановка / смена'], ['ett', 'ЭТТ: интубация / экстубация'], ['inhal', 'Ингаляция'], ['pvk', 'ПВК'], ['cvk', 'ЦВК'],
+  ['drugs', 'Антибиотики и др. препараты'], ['nurse', 'Медсестра (ФИО)']];
+const OB_CVK = { 'ЦВК': 'ЦВК', 'PICC': 'PICC', 'Пупочный венозный катетер': 'пуп. вен. катетер' };
+const ob_dd = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 86400000);
+
+function nurseAuto(ep, date) {
+  const cs = ep.counters || [], on = (c) => c.since && c.since <= date;
+  const dev = (kinds) => cs.filter(c => kinds.includes(c.kind) && on(c)).map(c => `${kinds.length > 1 ? (OB_CVK[c.kind] || c.kind) + ' ' : ''}${ob_dd(c.since, date) + 1}-е сут`).join(', ');
+  const placed = (kind, word) => (cs.some(c => c.kind === kind && c.since === date) ? word : '');
+  const abx = (ep.abx || []).filter(a => a.action !== 'stop').map(a => {
+    const start = a.since || (a.asOf && a.day ? ob_addDays(a.asOf, -(a.day - 1)) : '');
+    return start && start <= date ? `${a.name} ${ob_dd(start, date) + 1}-е сут` : '';
+  }).filter(Boolean).join(', ');
+  return { pvk: dev(['ПВК']), cvk: dev(Object.keys(OB_CVK)), tube: placed('Желудочный зонд', 'постановка'), ett: placed('ЭТТ', 'интубация'), drugs: abx };
+}
+
+function nurseSheet(ep, days, today) {
+  const byDate = days[ep.id] || {}, dates = obsDates(ep, today);
+  const col = (fn) => dates.map(d => { const r = byDate[d] || {}; return fn(r.sheet || {}, d, r) || ''; });
+  const f = (k) => col(sh => ob_tv(sh, k));
+  const auto = (k) => col((sh, d) => ob_tv(sh, k) || nurseAuto(ep, d)[k]);
+  const rows = [
+    ['Дата', col((sh, d) => ruDate(d).slice(0, 5))],
+    ['Сутки жизни', col((sh, d) => String(ob_dolAt(ep, d)))],
+    ['Консультирование матерей', f('counsel')],
+    ['ЧСС', f('hr')],
+    ['ЧД', col((sh, d, r) => (INVASIVE.includes(ob_tv(r.vent, 'support')) ? 'ИВЛ' : ob_tv(sh, 'rr')))],
+    ['Втяжение', f('retract')], ['Стонущий выдох', f('grunt')], ['Апноэ', f('apnea')], ['SpO₂', f('spo2')],
+    ['АД (сист/диаст/ср)', f('bp')], ['Температура', f('t')], ['Судороги', f('seizures')], ['Цвет кожи', f('skin')],
+    ['Симптом белого пятна', f('cap')], ['Масса тела', f('weight')],
+    ['Объём питания: гр. молоко', f('feed')], ['Объём питания: смесь', f('formula')],
+    ['Срыгивание', f('vomit')], ['Рвота', f('emesis')], ['Вздутие живота', f('bloat')], ['Стул', f('stool')], ['Диурез', f('diuresis')],
+    ['Кенгуру', f('kangaroo')], ['Купание', f('bath')], ['Положение', f('position')], ['Фототерапия', f('photo')],
+    ['Инкубатор: t°', f('incT')], ['Инкубатор: влажность', f('incH')],
+    ['Зонд: постановка / смена', auto('tube')], ['ЭТТ: интубация / экстубация', auto('ett')],
+    ['Санация', f('suction')], ['Ингаляция', f('inhal')], ['ПВК', auto('pvk')], ['ЦВК', auto('cvk')],
+    ['Антибиотикотерапия и др. препараты', auto('drugs')], ['Медсестра', f('nurse')],
+  ];
+  return { heading: 'ЛИСТ НАБЛЮДЕНИЯ МЕДСЕСТРЫ', title: ob_title(ep), dates, rows, w0: 2500, rowH: 380, sz: 16 };
 }
 
 // Адреса — это имена схем Word, а не загрузки из сети; собраны из частей, чтобы проверка автономности сборки не путала их со ссылками.
@@ -705,18 +758,18 @@ const OB_NS = 'http' + ':/' + '/schemas.openxmlformats.org';
 const ob_x = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const ob_run = (t, bold, sz = 18) => `<w:r><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:cs="Times New Roman"/>${bold ? '<w:b/>' : ''}<w:sz w:val="${sz}"/></w:rPr><w:t xml:space="preserve">${ob_x(t)}</w:t></w:r>`;
 const ob_para = (t, bold, sz) => `<w:p><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr>${t ? ob_run(t, bold, sz) : ''}</w:p>`;
-const ob_cell = (t, w, bold) => `<w:tc><w:tcPr><w:tcW w:w="${w}" w:type="dxa"/></w:tcPr>${String(t || '').split('\n').map(l => ob_para(l, bold)).join('')}</w:tc>`;
+const ob_cell = (t, w, bold, sz) => `<w:tc><w:tcPr><w:tcW w:w="${w}" w:type="dxa"/></w:tcPr>${String(t || '').split('\n').map(l => ob_para(l, bold, sz)).join('')}</w:tc>`;
 
 function ob_sheetXml(s, first) {
-  const W0 = 2100, W = Math.floor((11906 - 2 * 567 - W0) / 6), n = 6;
+  const W0 = s.w0 || 2100, W = Math.floor((11906 - 2 * 567 - W0) / 6), n = 6;
   const pad = (a) => [...a, ...Array(n - a.length).fill('')];
   const grid = `<w:tblGrid><w:gridCol w:w="${W0}"/>${'<w:gridCol w:w="' + W + '"/>'.repeat(n)}</w:tblGrid>`;
   const b = '<w:top w:val="single" w:sz="4"/><w:left w:val="single" w:sz="4"/><w:bottom w:val="single" w:sz="4"/><w:right w:val="single" w:sz="4"/><w:insideH w:val="single" w:sz="4"/><w:insideV w:val="single" w:sz="4"/>';
   const rows = s.rows.map(([label, cells], i) => {
-    const h = i === 0 ? '' : `<w:trPr><w:trHeight w:val="${[0, 1500, 1300, 1300, 1500, 1100, 2600, 2200, 2400][i] || 1200}"/></w:trPr>`;
-    return `<w:tr>${h}${ob_cell(label, W0, true)}${pad(cells).map(c => ob_cell(c, W, i === 0)).join('')}</w:tr>`;
+    const h = i === 0 ? '' : `<w:trPr><w:trHeight w:val="${(s.heights ? s.heights[i] : s.rowH) || 1200}"/></w:trPr>`;
+    return `<w:tr>${h}${ob_cell(label, W0, true, s.sz)}${pad(cells).map(c => ob_cell(c, W, i === 0, s.sz)).join('')}</w:tr>`;
   }).join('');
-  return `${first ? '' : '<w:p><w:r><w:br w:type="page"/></w:r></w:p>'}${ob_para('ЛИСТ НАБЛЮДЕНИЯ ВРАЧА', true, 22)}${ob_para(s.title, false, 18)}${ob_para('')}` +
+  return `${first ? '' : '<w:p><w:r><w:br w:type="page"/></w:r></w:p>'}${ob_para(s.heading, true, 22)}${ob_para(s.title, false, 18)}${ob_para('')}` +
     `<w:tbl><w:tblPr><w:tblW w:w="${W0 + n * W}" w:type="dxa"/><w:tblBorders>${b}</w:tblBorders><w:tblLayout w:type="fixed"/><w:tblCellMar><w:left w:w="57" w:type="dxa"/><w:right w:w="57" w:type="dxa"/></w:tblCellMar></w:tblPr>${grid}${rows}</w:tbl>`;
 }
 
@@ -1065,6 +1118,7 @@ function calcBlock(cur) {
 
 function renderNurse(cur) {
   const sh = dayOf(cur.id, todayISO()).sheet || {}, ps = (prevOf(cur.id) || {}).sheet || {}, tasks = S.tasks.filter(x => x.epId === cur.id);
+  const auto = nurseAuto(cur, todayISO());
   const n = S.notes[cur.id];
   return `${head(cur)}
     <div class="blk"><p class="h">Задачи от врача ${n && n.confirmed ? `<span class="src">обход ${n.confirmed}</span>` : ''}</p>
@@ -1076,7 +1130,11 @@ function renderNurse(cur) {
     <div class="blk"><p class="h">Мой лист за сутки <span class="src">врач видит это в карточке</span></p>
       <div class="sheet">${SHEET_FIELDS.map(([k, label, unit]) => `<label>${label}${unit ? ',' + unit.replace(/^ /, ' ') : ''}
         <input data-sheet="${k}" value="${esc(sh[k] || '')}" placeholder="${esc(ps[k] || '')}" ${['weight', 'hr', 'rr', 'spo2', 'diuresis', 'feed', 'apnea'].includes(k) ? 'inputmode="decimal"' : ''}></label>`).join('')}</div>
-      <p id="saved" class="muted">${nurseSummary(sh) ? 'Сохранено на этом устройстве' : 'Заполните то, что обычно пишете в свой лист. Серым — вчерашнее.'}</p></div>`;
+      <p id="saved" class="muted">${nurseSummary(sh) ? 'Сохранено на этом устройстве' : 'Заполните то, что обычно пишете в свой лист. Серым — вчерашнее.'}</p>
+      <details data-key="nx"${isOpenSec('nx', false)}><summary>Остальные строки бумажного листа</summary>
+        <p class="muted">ПВК, ЦВК, зонд, ЭТТ и антибиотики заполняются сами из карточки врача; впишите, только если нужно иначе.</p>
+        <div class="sheet">${NURSE_EXTRA.map(([k, l]) => `<label>${l}<input data-sheet="${k}" value="${esc(sh[k] || '')}" placeholder="${esc(auto[k] || ps[k] || '')}"></label>`).join('')}</div></details>
+      <div class="btns"><button class="primary" id="nursedl">Скачать лист медсестры</button></div><p id="nursemsg" class="muted"></p></div>`;
 }
 
 function renderShift() {
@@ -1093,6 +1151,8 @@ function renderShift() {
     }).join('')}
     <div class="blk"><p class="h">Листы наблюдения врача</p><p class="muted">Все дети отделения в одном файле Word, каждый на своей странице.</p>
       <button id="obsall" class="primary">Скачать листы всех детей</button> <span id="obsallmsg" class="muted"></span></div>
+    <div class="blk"><p class="h">Листы медсестры</p><p class="muted">Все дети в одном файле Word, каждый на своей странице.</p>
+      <button id="nurseall" class="primary">Скачать листы медсестры</button> <span id="nurseallmsg" class="muted"></span></div>
     <div class="blk"><p class="h">Лист дежурного текстом</p><pre id="htext">${esc(dutyText(S.eps, ctx))}</pre>
       <button id="copy" class="ghost">Копировать</button> <span id="cmsg" class="muted"></span></div>`;
 }
@@ -1190,6 +1250,7 @@ function bindCard(cur) {
       sheet(cur.id)[inp.dataset.sheet] = inp.value; save();
       $('#saved').textContent = 'Сохранено на этом устройстве';
     });
+    $('#nursedl').onclick = () => { const e = S.eps[epIdx(cur.id)]; downloadDocx([nurseSheet(e, S.days, todayISO())], `Лист медсестры ${e.id} койка ${e.bed} ${ruDate(todayISO())}.docx`, '#nursemsg'); };
   }
 }
 
@@ -1240,6 +1301,7 @@ function render() {
 
 function bindShift() {
   $('#copy').onclick = () => copyText($('#htext').textContent, '#cmsg');
+  $('#nurseall').onclick = () => downloadDocx(Object.values(bedMap(S.eps)).sort((a, b) => a.bed - b.bed).map(e => nurseSheet(e, S.days, todayISO())), `Листы медсестры ${ruDate(todayISO())}.docx`, '#nurseallmsg');
   $('#obsall').onclick = () => downloadDocx(Object.values(bedMap(S.eps)).sort((a, b) => a.bed - b.bed).map(obsFor), `Листы наблюдения ${ruDate(todayISO())}.docx`, '#obsallmsg');
   $('#scopy').onclick = () => copyText($('#stext').textContent, '#smsg');
   $('#docs').oninput = (ev) => { S.ward.doctors = ev.target.value; save(); $('#stext').textContent = summaryText(); };
