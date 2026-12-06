@@ -143,6 +143,7 @@ em.w{background:var(--abg);color:var(--a)}em.d{background:transparent;color:var(
 .imp summary{font-weight:600;cursor:pointer}.imr{display:flex;gap:8px;align-items:flex-start;padding:8px 0;border-bottom:1px solid var(--line)}.imr input{width:22px;height:22px;margin-top:2px}.imrows{margin-top:8px}
 .imr input{flex:0 0 22px}
 .dd-e{border-top:1px solid var(--line);padding:10px 0}.dd-e pre{white-space:pre-wrap;font:inherit;font-size:14px;margin:0 0 6px}.dd-e.empty pre{color:var(--mut)}
+.ddt{border-collapse:collapse;margin:0 0 6px;font-size:14px}.ddt td{border:1px solid var(--ink);padding:3px 8px}.ddt td:last-child{text-align:right;min-width:90px}
 </style>
 </head>
 <body data-role="doctor">
@@ -368,6 +369,14 @@ function handoverText(eps, tasks, notes) {
 }
 
 // ---- Отделение: залы, сутки жизни, стартовый список ----
+// «7, 7, 7» → залы с подряд идущими номерами коек; null, если число не распознано.
+function hallsFromCounts(text) {
+  const ns = String(text || '').split(/[\s,;]+/).filter(Boolean).map(Number);
+  if (!ns.length || ns.some(n => !Number.isInteger(n) || n < 1 || n > 30)) return null;
+  let b = 0;
+  return ns.map(n => Array.from({ length: n }, () => ++b));
+}
+
 const DEFAULT_HALLS = [0, 1, 2].map(z => [1, 2, 3, 4, 5, 6, 7].map(i => z * 7 + i));
 
 function hallOf(bed, halls) {
@@ -1150,8 +1159,10 @@ function dayDiary(e, { start, days = {}, recs = [], doctor = '', plan = [], iv =
   const headTxt = `К курации приступил дежурный врач ОИТН ${dr}\n\n${ruDate(start)} г. -${dol ?? '__'}-`;
   const foot = [`Гидробаланс (24 часов): V в/в = ${iv && iv.perDay ? dd_f(iv.perDay, 0) : '__'} мл; V per/os = ${po != null ? dd_f(po) : '__'} мл; V мочи = ${dd_b(sh.diuresis)} мл;`, `СД = ${sd} мл/кг/час; Стул = ${dd_b(sh.stool)} раз(а).`,
     `Вес на утро – ${wTxt}`, p ? `ПКВ ${p.replace('+', ' нед + ')} дн.` : '', `${ruDate(d2)} смену сдал дежурный врач ОИТН ${dr}`].filter(Boolean).join('\n\n');
-  const parts = [headTxt, ...entries.map((x, i) => (i === 6 ? `${ruDate(d2)} г.\n\n` : '') + x.text), foot];
-  return { entries, head: headTxt, foot, text: parts.join('\n\n') };
+  const table = [['Вес:', w1 || w0 || '__'], ['Энтеральное питание:', po != null ? dd_f(po) : '__'], ['Парентеральное:', iv && iv.perDay ? dd_f(iv.perDay, 0) : '__'],
+    ['Диурез:', dd_b(sh.diuresis)], ['Стул:', dd_b(sh.stool)], ['Скорость диуреза:', sd === '__' ? '__' : sd + ' мл/кг/ч']].map(r => r.join('\t')).join('\n');
+  const parts = [headTxt, ...entries.map((x, i) => (i === 6 ? `${ruDate(d2)} г.\n\n` : '') + x.text), foot, table];
+  return { entries, head: headTxt, foot, table, text: parts.join('\n\n') };
 }
 
 // Синхронизация с сервером: состояние раскладывается на отдельные записи «ключ → значение»,
@@ -1549,8 +1560,9 @@ function bindDayDiary(cur) {
     const iv = w && infusion({ weightG: w.g, total: c.total, enteral: c.enteral, glucose: c.glucose });
     const R = dayDiary(e, { start: dayStartOf(new Date()), days: S.days, recs: S.recs, doctor: S.me || S.ward.doctors || '', plan: autoPlan(e), iv });
     const box = (t, i, cls = '') => `<div class="dd-e${cls}"><pre>${esc(t)}</pre><button class="ghost" data-ddcopy="${i}">Копировать</button> <span class="muted" id="ddm${i}"></span></div>`;
-    const parts = [R.head, ...R.entries.map(x => x.text), R.foot];
-    $('#dd').innerHTML = box(R.head, 0) + R.entries.map((x, i) => box(x.text, i + 1, x.filled ? '' : ' empty')).join('') + box(R.foot, parts.length - 1)
+    const parts = [R.head, ...R.entries.map(x => x.text), R.foot, R.table];
+    $('#dd').innerHTML = box(R.head, 0) + R.entries.map((x, i) => box(x.text, i + 1, x.filled ? '' : ' empty')).join('') + box(R.foot, parts.length - 2)
+      + `<div class="dd-e"><table class="ddt">${R.table.split('\n').map(r => `<tr>${r.split('\t').map(c => `<td>${esc(c)}</td>`).join('')}</tr>`).join('')}</table><button class="ghost" data-ddcopy="${parts.length - 1}">Копировать</button> <span class="muted" id="ddm${parts.length - 1}"></span></div>`
       + '<div class="btns"><button class="ghost" id="dd-all">Копировать все</button></div><p id="ddma" class="muted"></p>';
     card_all('[data-ddcopy]').forEach(b => b.onclick = () => copyText(parts[+b.dataset.ddcopy], '#ddm' + b.dataset.ddcopy));
     $('#dd-all').onclick = () => copyText(R.text, '#ddma');
@@ -1681,6 +1693,8 @@ function renderShift() {
       return `<div class="blk shift s${e.status}"><p class="h"><button class="link" data-bed="${e.bed}">${esc(L[0])}</button></p>
         ${L.slice(1).map(l => `<p class="${l.startsWith('!') ? 'watch' : l.startsWith('•') ? 'ti' : 'muted'}">${esc(l)}</p>`).join('')}</div>`;
     }).join('')}
+    <div class="blk"><p class="h">Залы и койки</p><p class="muted">Сколько коек в каждом зале, через запятую. Номера идут подряд.</p>
+      <div class="dz"><input id="halls-n" value="${halls().map(h => h.length).join(', ')}"><button class="ghost" id="halls-ok">Применить</button></div><p id="halls-msg" class="muted"></p></div>
     <div class="blk"><p class="h">Листы наблюдения врача</p><p class="muted">Все дети отделения в одном файле Word, каждый на своей странице.</p>
       <button id="obsall" class="primary">Скачать листы всех детей</button> <span id="obsallmsg" class="muted"></span></div>
     <div class="blk"><p class="h">Листы медсестры</p><p class="muted">Все дети в одном файле Word, каждый на своей странице.</p>
@@ -1845,6 +1859,13 @@ function bindShift() {
   $('#copy').onclick = () => copyText($('#htext').textContent, '#cmsg');
   $('#nurseall').onclick = () => downloadDocx(Object.values(bedMap(S.eps)).sort((a, b) => a.bed - b.bed).map(e => nurseSheet(e, daysH(e), todayISO())), `Листы медсестры ${ruDate(todayISO())}.docx`, '#nurseallmsg');
   $('#obsall').onclick = () => downloadDocx(Object.values(bedMap(S.eps)).sort((a, b) => a.bed - b.bed).map(obsFor), `Листы наблюдения ${ruDate(todayISO())}.docx`, '#obsallmsg');
+  $('#halls-ok').onclick = () => {
+    const h = hallsFromCounts($('#halls-n').value);
+    if (!h) { $('#halls-msg').textContent = 'Впишите числа, например 7, 7, 7'; return; }
+    const all = new Set(h.flat()), lost = Object.keys(bedMap(S.eps)).map(Number).filter(b => !all.has(b));
+    if (lost.length) { $('#halls-msg').textContent = `Койки ${lost.join(', ')} заняты — сначала переложите детей`; return; }
+    S.ward = { ...S.ward, halls: h }; save(); render();
+  };
   $('#scopy').onclick = () => copyText($('#stext').textContent, '#smsg');
   $('#docs').oninput = (ev) => { S.ward.doctors = ev.target.value; save(); $('#stext').textContent = summaryText(); };
 }
