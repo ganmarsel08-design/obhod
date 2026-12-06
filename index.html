@@ -145,11 +145,11 @@ textarea{font:inherit;font-size:16px;width:100%;padding:8px 10px;border:1px soli
 </main>
 <div id="print"></div>
 <div id="auth" class="auth" hidden><div class="authbox"><h2>Вход в общую базу</h2>
-  <p class="muted">Вход по email и паролю. Видеть данные могут только сотрудники, добавленные заведующим.</p>
-  <label>Email<input id="au-email" type="email" autocomplete="username"></label>
+  <p class="muted">Логин и пароль выдаёт ответственный за приложение. Забыли пароль — попросите его сбросить.</p>
+  <label>Логин<input id="au-login" autocapitalize="none" autocorrect="off" spellcheck="false" autocomplete="username"></label>
   <label>Пароль<input id="au-pass" type="password" autocomplete="current-password"></label>
   <p id="au-msg" class="err"></p>
-  <div class="btns"><button class="primary" id="au-in">Войти</button><button class="ghost" id="au-up">Регистрация</button></div></div></div>
+  <div class="btns"><button class="primary" id="au-in">Войти</button></div></div></div>
 <script>
 globalThis.OBHOD_SERVER = {"url":"https://qeqimipcmmitbqfvrdri.supabase.co","key":"sb_publishable_5cMyinx244v1ApijJbpMnA_9y7cja0a"};
 (() => {
@@ -1161,15 +1161,16 @@ async function syncNow() {
 }
 
 function showAuth(msg) { $('#auth').hidden = false; $('#au-msg').textContent = msg || ''; setStatus('вход не выполнен', 'off'); }
-async function authCall(kind) {
-  const email = $('#au-email').value.trim(), password = $('#au-pass').value;
-  if (!email || password.length < 6) { $('#au-msg').textContent = 'Email и пароль не короче 6 символов'; return; }
-  const url = kind === 'in' ? '/auth/v1/token?grant_type=password' : '/auth/v1/signup';
+const LOGIN_DOMAIN = '@obhod.local';
+function loginEmail(v) { const l = v.trim().toLowerCase(); return l.includes('@') ? l : l + LOGIN_DOMAIN; }
+function loginName(email) { return String(email || '').replace(LOGIN_DOMAIN, ''); }
+async function authCall() {
+  const login = $('#au-login').value.trim(), password = $('#au-pass').value;
+  if (!login || !password) { $('#au-msg').textContent = 'Введите логин и пароль'; return; }
   try {
-    const r = await fetch(SERVER.url + url, { method: 'POST', headers: { apikey: SERVER.key, 'Content-Type': 'application/json' }, body: JSON.stringify({ email, password }) });
+    const r = await fetch(SERVER.url + '/auth/v1/token?grant_type=password', { method: 'POST', headers: { apikey: SERVER.key, 'Content-Type': 'application/json' }, body: JSON.stringify({ email: loginEmail(login), password }) });
     const j = await r.json().catch(() => ({}));
-    if (!r.ok) { $('#au-msg').textContent = kind === 'in' ? 'Неверный email или пароль, либо email не подтверждён' : 'Не удалось зарегистрироваться: ' + (j.msg || j.error_description || r.status); return; }
-    if (!j.access_token) { $('#au-msg').textContent = 'Письмо отправлено. Подтвердите email по ссылке и нажмите «Войти».'; return; }
+    if (!r.ok) { $('#au-msg').textContent = 'Неверный логин или пароль'; return; }
     await startSession(j);
   } catch { $('#au-msg').textContent = 'Нет связи с сервером. Если файл открыт внутри приложения (Claude, Telegram, WhatsApp), откройте ссылку на приложение в Safari: встроенный просмотр не пускает к серверу.'; }
 }
@@ -1179,7 +1180,7 @@ async function startSession(session) {
   svSave();
   const r = await api('/rest/v1/obhod_staff?select=email');
   const ok = r.ok && (await r.json()).length > 0;
-  if (!ok) { showAuth('Вход выполнен, но ваш email не добавлен в отделение. Попросите заведующего добавить: ' + (session.user && session.user.email || '')); setStatus('нет доступа', 'off'); return; }
+  if (!ok) { showAuth('Логин ' + loginName(session.user && session.user.email) + ' не допущен к данным отделения. Обратитесь к ответственному за приложение.'); setStatus('нет доступа', 'off'); return; }
   $('#auth').hidden = true;
   await syncNow();
 }
@@ -1192,8 +1193,8 @@ if (SERVER) {
   $('#resetBtn').textContent = 'Выйти';
   $('.demo').textContent = 'Общая база отделения. Изменения видны на всех телефонах после обновления (каждые 15 секунд или по нажатию на статус вверху).';
   $('#sync').onclick = syncNow;
-  $('#au-in').onclick = () => authCall('in');
-  $('#au-up').onclick = () => authCall('up');
+  $('#au-in').onclick = authCall;
+  $('#au-pass').onkeydown = e => { if (e.key === 'Enter') authCall(); };
   SV = svLoad();
   if (SV && SV.session) { startSession(SV.session); } else showAuth();
   setInterval(syncNow, +(globalThis.OBHOD_POLL_MS || 15000));
