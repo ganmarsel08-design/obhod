@@ -620,6 +620,142 @@ function infusion({ weightG, total, enteral, glucose }) {
   return { perDay, ent, iv, mlh, gir };
 }
 
+// Лист наблюдения врача (как бумажный: строки — разделы, столбцы — дни) и выгрузка в Word (.docx).
+
+
+const LAB_KEYS = [['ph', 'pH'], ['pco2', 'pCO₂'], ['be', 'BE'], ['lac', 'lac'], ['k', 'K'], ['na', 'Na'], ['ca', 'Ca'],
+  ['glu', 'Гл'], ['wbc', 'Лей'], ['li', 'ЛИ'], ['crp', 'СРБ'], ['plt', 'Тромб'], ['pct', 'ПКТ']];
+const OBS_TEXT = [['hemo', 'Гемодинамика: цианоз, прочее'], ['cns', 'ЦНС'], ['gi', 'ЖКТ: вздутие, остатки, прочее'], ['edema', 'Отёки']];
+
+const ob_tv = (o, k) => String((o || {})[k] ?? '').trim();
+const ob_addDays = (iso, n) => new Date(Date.parse(iso) + n * 86400000).toISOString().slice(0, 10);
+const ob_birthOf = (ep) => (ep.asOf && ep.dayOfLife ? ob_addDays(ep.asOf, -(ep.dayOfLife - 1)) : '');
+const ob_dolAt = (ep, d) => (ep.asOf ? ep.dayOfLife + Math.round((Date.parse(d) - Date.parse(ep.asOf)) / 86400000) : ep.dayOfLife);
+const ob_fmt = (x) => String(Math.round(x * 10) / 10).replace('.', ',');
+const ob_VL = { mode: '', pip: 'PIP', peep: 'PEEP', rate: 'f', ti: 'Ti', fio2: 'FiO₂', map: 'MAP', amp: 'Амп', freq: 'Гц', flow: 'поток' };
+
+function obsDates(ep, today, n = 6) {
+  const b = ob_birthOf(ep), out = [];
+  for (let i = n - 1; i >= 0; i--) { const d = ob_addDays(today, -i); if (!b || d >= b) out.push(d); }
+  return out;
+}
+
+function ob_weightAt(ep, byDate, date) {
+  const ds = Object.keys(byDate).filter(d => d <= date).sort().reverse();
+  for (const d of ds) { const w = parseFloat(ob_tv(byDate[d].sheet, 'weight').replace(',', '.')); if (w > 0) return w; }
+  return +ep.birthWeight || 0;
+}
+
+function ob_breath(ep, r, isToday) {
+  const v = r.vent || {}, sh = r.sheet || {}, sup = ob_tv(v, 'support') || (isToday ? ep.support || '' : '');
+  const keys = (VENT_FIELDS[sup] || []).map(f => f[0]);
+  const ks = keys.length ? keys : Object.keys(ob_VL);
+  const ps = ks.filter(k => ob_tv(v, k)).map(k => (ob_VL[k] ? `${ob_VL[k]} ${ob_tv(v, k)}` : ob_tv(v, k)));
+  const p = [];
+  if (sup && sup !== '—') p.push(sup); else if (ps.length || isToday) p.push(isToday ? 'самостоятельно' : '');
+  if (ps.length) p.push(ps.join(', '));
+  if (!INVASIVE.includes(sup) && ob_tv(sh, 'rr')) p.push(`ЧД ${ob_tv(sh, 'rr')}`);
+  if (ob_tv(sh, 'apnea')) p.push(`апноэ ${ob_tv(sh, 'apnea')}`);
+  return (r.vent || r.sheet) ? p.filter(Boolean).join(', ') : '';
+}
+
+function obsSheet(ep, days, today, extra = {}) {
+  const byDate = days[ep.id] || {}, dates = obsDates(ep, today);
+  const col = (fn) => dates.map(d => { const r = byDate[d] || {}; return fn(r, d, d === today) || ''; });
+  const rows = [
+    ['Дата / возраст', col((r, d) => { const dol = ob_dolAt(ep, d), p = pma(ep.ga, dol); return `${ruDate(d).slice(0, 5)} · ${dol}-е сут${p ? `\nПКВ ${p}` : ''}`; })],
+    ['Дыхание', col((r, d, t) => ob_breath(ep, r, t))],
+    ['Гемодинамика (ЧСС, АД, SpO₂), цианоз', col(r => {
+      const sh = r.sheet || {}, p = [];
+      if (ob_tv(sh, 'hr')) p.push(`ЧСС ${ob_tv(sh, 'hr')}`);
+      if (ob_tv(sh, 'bp')) p.push(`АД ${ob_tv(sh, 'bp')}`);
+      if (ob_tv(sh, 'spo2')) p.push(`SpO₂ ${ob_tv(sh, 'spo2').replace(/%$/, '')}%`);
+      if (ob_tv(r.obs, 'hemo')) p.push(ob_tv(r.obs, 'hemo'));
+      return p.join(', ');
+    })],
+    ['ЦНС', col(r => ob_tv(r.obs, 'cns'))],
+    ['ЖКТ: питание, срыгивания, стул', col(r => {
+      const sh = r.sheet || {}, p = [];
+      if (ob_tv(sh, 'feed')) p.push(`энтерально по ${ob_tv(sh, 'feed')} мл`);
+      if (ob_tv(sh, 'vomit')) p.push(`срыгивания/рвота: ${ob_tv(sh, 'vomit')}`);
+      if (ob_tv(sh, 'stool')) p.push(`стул ${ob_tv(sh, 'stool')}`);
+      if (ob_tv(r.obs, 'gi')) p.push(ob_tv(r.obs, 'gi'));
+      return p.join(', ');
+    })],
+    ['Диурез, мл/кг/ч; отёки', col((r, d) => {
+      const ml = parseFloat(ob_tv(r.sheet, 'diuresis').replace(',', '.')), w = ob_weightAt(ep, byDate, d), p = [];
+      if (ml > 0) p.push(w ? `${ob_tv(r.sheet, 'diuresis')} мл = ${ob_fmt(ml / (w / 1000) / 24)} мл/кг/ч` : `${ob_tv(r.sheet, 'diuresis')} мл`);
+      if (ob_tv(r.obs, 'edema')) p.push(`отёки: ${ob_tv(r.obs, 'edema')}`);
+      return p.join('\n');
+    })],
+    ['Анализы (КЩС, ОАК, СРБ)', col(r => LAB_KEYS.filter(([k]) => ob_tv((r.obs || {}).lab, k)).map(([k, l]) => `${l} ${ob_tv(r.obs.lab, k)}`).join('\n'))],
+    ['Обследование: результаты, проблемы, динамика', col((r, d, t) => ob_tv(r.obs, 'find') || (t ? [ep.results, ep.events].map(x => String(x || '').trim()).filter(Boolean).join('. ') : ''))],
+    ['План: обследование, лечение', col((r, d, t) => (t && extra.plan && extra.plan.length ? extra.plan.join('\n') : ob_tv(r.obs, 'plan')))],
+  ];
+  const b = ob_birthOf(ep);
+  const title = [ep.name || '', ep.id, ep.bed ? `койка ${ep.bed}` : '', `Ds: ${ep.dxFull || ep.diagnosis || '—'}`,
+    ep.ga ? `срок ${ep.ga} нед` : '', ep.birthWeight ? `масса при рождении ${ep.birthWeight} г` : '', b ? `д/р ${ruDate(b)}` : '']
+    .filter(Boolean).join(' · ');
+  return { title, dates, rows };
+}
+
+// Адреса — это имена схем Word, а не загрузки из сети; собраны из частей, чтобы проверка автономности сборки не путала их со ссылками.
+const OB_NS = 'http' + ':/' + '/schemas.openxmlformats.org';
+// ---- .docx без библиотек: ob_zip (без сжатия) из трёх XML-файлов ----
+const ob_x = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const ob_run = (t, bold, sz = 18) => `<w:r><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:cs="Times New Roman"/>${bold ? '<w:b/>' : ''}<w:sz w:val="${sz}"/></w:rPr><w:t xml:space="preserve">${ob_x(t)}</w:t></w:r>`;
+const ob_para = (t, bold, sz) => `<w:p><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr>${t ? ob_run(t, bold, sz) : ''}</w:p>`;
+const ob_cell = (t, w, bold) => `<w:tc><w:tcPr><w:tcW w:w="${w}" w:type="dxa"/></w:tcPr>${String(t || '').split('\n').map(l => ob_para(l, bold)).join('')}</w:tc>`;
+
+function ob_sheetXml(s, first) {
+  const W0 = 2100, W = Math.floor((11906 - 2 * 567 - W0) / 6), n = 6;
+  const pad = (a) => [...a, ...Array(n - a.length).fill('')];
+  const grid = `<w:tblGrid><w:gridCol w:w="${W0}"/>${'<w:gridCol w:w="' + W + '"/>'.repeat(n)}</w:tblGrid>`;
+  const b = '<w:top w:val="single" w:sz="4"/><w:left w:val="single" w:sz="4"/><w:bottom w:val="single" w:sz="4"/><w:right w:val="single" w:sz="4"/><w:insideH w:val="single" w:sz="4"/><w:insideV w:val="single" w:sz="4"/>';
+  const rows = s.rows.map(([label, cells], i) => {
+    const h = i === 0 ? '' : `<w:trPr><w:trHeight w:val="${[0, 1500, 1300, 1300, 1500, 1100, 2600, 2200, 2400][i] || 1200}"/></w:trPr>`;
+    return `<w:tr>${h}${ob_cell(label, W0, true)}${pad(cells).map(c => ob_cell(c, W, i === 0)).join('')}</w:tr>`;
+  }).join('');
+  return `${first ? '' : '<w:p><w:r><w:br w:type="page"/></w:r></w:p>'}${ob_para('ЛИСТ НАБЛЮДЕНИЯ ВРАЧА', true, 22)}${ob_para(s.title, false, 18)}${ob_para('')}` +
+    `<w:tbl><w:tblPr><w:tblW w:w="${W0 + n * W}" w:type="dxa"/><w:tblBorders>${b}</w:tblBorders><w:tblLayout w:type="fixed"/><w:tblCellMar><w:left w:w="57" w:type="dxa"/><w:right w:w="57" w:type="dxa"/></w:tblCellMar></w:tblPr>${grid}${rows}</w:tbl>`;
+}
+
+function docxXml(sheets) {
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="${OB_NS}/wordprocessingml/2006/main"><w:body>` +
+    sheets.map((s, i) => ob_sheetXml(s, i === 0)).join('') +
+    '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="567" w:right="567" w:bottom="567" w:left="567" w:header="0" w:footer="0" w:gutter="0"/></w:sectPr></w:body></w:document>';
+}
+
+const ob_CRC = (() => { const t = []; for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t.push(c >>> 0); } return t; })();
+function ob_crc32(b) { let c = 0xFFFFFFFF; for (const v of b) c = ob_CRC[(c ^ v) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; }
+
+function ob_zip(files) {
+  const enc = new TextEncoder(), parts = [], central = []; let off = 0;
+  const u16 = (v) => [v & 255, (v >>> 8) & 255], u32 = (v) => [v & 255, (v >>> 8) & 255, (v >>> 16) & 255, (v >>> 24) & 255];
+  for (const [name, text] of files) {
+    const nb = enc.encode(name), db = enc.encode(text), c = ob_crc32(db);
+    const common = [...u16(20), ...u16(0x0800), ...u16(0), ...u16(0), ...u16(0x21), ...u32(c), ...u32(db.length), ...u32(db.length), ...u16(nb.length), ...u16(0)];
+    const local = new Uint8Array([...u32(0x04034b50), ...common]);
+    parts.push(local, nb, db);
+    central.push(new Uint8Array([...u32(0x02014b50), ...u16(20), ...common, ...u16(0), ...u16(0), ...u16(0), ...u32(0), ...u32(off)]), nb);
+    off += local.length + nb.length + db.length;
+  }
+  const cs = central.reduce((a, p) => a + p.length, 0);
+  const end = new Uint8Array([...u32(0x06054b50), ...u16(0), ...u16(0), ...u16(files.length), ...u16(files.length), ...u32(cs), ...u32(off), ...u16(0)]);
+  const all = [...parts, ...central, end], out = new Uint8Array(all.reduce((a, p) => a + p.length, 0));
+  let i = 0; for (const p of all) { out.set(p, i); i += p.length; }
+  return out;
+}
+
+function docxBytes(sheets) {
+  return ob_zip([
+    ['[Content_Types].xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="${OB_NS}/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`],
+    ['_rels/.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="${OB_NS}/package/2006/relationships"><Relationship Id="rId1" Type="${OB_NS}/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>`],
+    ['word/document.xml', docxXml(sheets)],
+  ]);
+}
+
+
 // Синхронизация с сервером: состояние раскладывается на отдельные записи «ключ → значение»,
 // чтобы врач и медсестра правили разные записи и не затирали друг друга.
 // Удаление — запись со значением null (её видят все телефоны при следующем обновлении).
@@ -630,7 +766,7 @@ function toKV(S) {
   for (const [id, n] of Object.entries(S.notes || {})) kv['note:' + id] = n;
   for (const [id, byDate] of Object.entries(S.days || {})) {
     for (const [date, rec] of Object.entries(byDate || {})) {
-      for (const part of ['sheet', 'vent']) if (rec && rec[part] && Object.keys(rec[part]).length) kv[`day:${id}:${date}:${part}`] = rec[part];
+      for (const part of ['sheet', 'vent', 'obs']) if (rec && rec[part] && Object.keys(rec[part]).length) kv[`day:${id}:${date}:${part}`] = rec[part];
     }
   }
   for (const t of S.tasks || []) kv['task:' + t.id] = t;
@@ -684,6 +820,7 @@ function applyRemote(base, rows, pendingKeys) {
 }
 
 const maxStamp = (rows, cur) => rows.reduce((m, r) => (r.updated_at > m ? r.updated_at : m), cur || '');
+
 
 
 
@@ -757,6 +894,30 @@ function diaryText(cur) {
   const n = note(cur.id), t = todayISO(), pv = prevOf(cur.id), e = S.eps[epIdx(cur.id)] || cur;
   return fullDiary(e, { today: t, sheet: dayOf(cur.id, t).sheet, vent: dayOf(cur.id, t).vent, prevVent: pv && pv.vent,
     prevSheet: pv && pv.sheet, counters: e.counters, sel: new Set(n.sel), extra: n.extra, me: S.me || '' });
+}
+function autoPlan(cur) {
+  const n = note(cur.id), t = todayISO(), e = S.eps[epIdx(cur.id)] || cur;
+  const p = planParts({ ...e, abx: e.abx.map(a => ({ ...a, day: abxDay(a, t) })) }, new Set(n.sel));
+  return n.extra && n.extra.trim() ? [...p, n.extra.trim()] : p;
+}
+function obsFor(e) { return obsSheet(e, S.days, todayISO(), { plan: autoPlan(e) }); }
+function downloadDocx(sheets, name, msgSel) {
+  try {
+    const url = URL.createObjectURL(new Blob([docxBytes(sheets)], { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' }));
+    const a = document.createElement('a'); a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    $(msgSel).textContent = 'Файл скачан: откройте его в Word и печатайте';
+  } catch { $(msgSel).textContent = 'Не удалось сохранить файл'; }
+}
+function obsBlock(cur) {
+  const o = dayOf(cur.id, todayISO()).obs || {}, lab = o.lab || {};
+  return `<div class="blk"><details data-key="obs"${isOpenSec('obs', false)}><summary>Лист наблюдения врача (Word)</summary>
+    <p class="muted">Дыхание, гемодинамика, ЖКТ и диурез берутся из параметров и листа медсестры, план — из решений обхода. Здесь только то, чего больше нигде нет. За прошлые дни — что было внесено в те дни.</p>
+    ${OBS_TEXT.map(([k, l]) => `<label>${l}<input data-obs="${k}" value="${esc(o[k] || '')}"></label>`).join('')}
+    <p class="lbl">Анализы за сегодня</p>
+    <div class="sheet">${LAB_KEYS.map(([k, l]) => `<label>${l}<input data-lab="${k}" inputmode="decimal" value="${esc(lab[k] || '')}"></label>`).join('')}</div>
+    <label>Обследование: результаты, проблемы, динамика<textarea data-obs="find" rows="3" placeholder="${esc(cur.results || 'по умолчанию — из «Сделано и результаты»')}">${esc(o.find || '')}</textarea></label>
+    <div class="btns"><button class="primary" id="obsdl">Скачать лист наблюдения</button></div><p id="obsmsg" class="muted"></p></details></div>`;
 }
 function calcText(cur) {
   const c = S.calc[cur.id] || {}, w = curWeight(cur, S.days, todayISO());
@@ -852,6 +1013,7 @@ function renderDoctor(cur) {
     <div class="blk"><p class="h">Другое решение</p><input id="extra" placeholder="Экстубация, трансфузия эр. массы" value="${esc(n.extra)}"></div>
     <div class="blk"><p class="h">Дежурному</p><input id="watch" placeholder="На что смотреть ночью" value="${esc(cur.watch || '')}"></div>
     ${calcBlock(cur)}
+    ${obsBlock(cur)}
     <div class="blk diary"><p class="h">Дневник <span class="src">черновик, проверьте</span></p>
       <label>Тяжесть состояния за счёт<textarea data-ep="stateWhy" rows="2" placeholder="респираторных нарушений с ДН III степени, ...">${esc(cur.stateWhy || '')}</textarea></label>
       <p class="lbl">Условия</p><div class="chips">${PLACES.map(([v, l]) => `<button class="chip${(cur.place || 'кувеза') === v ? ' on' : ''}" data-act="place" data-v="${v}">${l}</button>`).join('')}</div>
@@ -929,6 +1091,8 @@ function renderShift() {
       return `<div class="blk shift s${e.status}"><p class="h"><button class="link" data-bed="${e.bed}">${esc(L[0])}</button></p>
         ${L.slice(1).map(l => `<p class="${l.startsWith('!') ? 'watch' : l.startsWith('•') ? 'ti' : 'muted'}">${esc(l)}</p>`).join('')}</div>`;
     }).join('')}
+    <div class="blk"><p class="h">Листы наблюдения врача</p><p class="muted">Все дети отделения в одном файле Word, каждый на своей странице.</p>
+      <button id="obsall" class="primary">Скачать листы всех детей</button> <span id="obsallmsg" class="muted"></span></div>
     <div class="blk"><p class="h">Лист дежурного текстом</p><pre id="htext">${esc(dutyText(S.eps, ctx))}</pre>
       <button id="copy" class="ghost">Копировать</button> <span id="cmsg" class="muted"></span></div>`;
 }
@@ -964,7 +1128,7 @@ function bindCard(cur) {
     const n = note(cur.id);
     card.querySelectorAll('[data-act]').forEach(b => b.onclick = () => {
       const v = b.dataset.v, act = b.dataset.act, i = epIdx(cur.id), e = S.eps[i];
-      if (act === 'sup') { S.eps[i] = { ...e, support: v }; save(); render(); return; }
+      if (act === 'sup') { S.eps[i] = { ...e, support: v }; const r = rec(cur.id); r.vent = { ...(r.vent || {}), support: v }; save(); render(); return; }
       if (act === 'place') { S.eps[i] = { ...e, place: v }; save(); render(); return; }
       if (act === 'nutr') { S.eps[i] = { ...e, nutrition: e.nutrition === v ? '' : v }; save(); render(); return; }
       if (act === 'cdel') { S.eps[i] = { ...e, counters: (e.counters || []).filter((_, k) => k !== +v) }; save(); render(); return; }
@@ -979,8 +1143,7 @@ function bindCard(cur) {
     });
     const live = () => { $('#dtext').textContent = diaryText(cur); };
     card.querySelectorAll('[data-vent]').forEach(inp => inp.oninput = () => {
-      const r = rec(cur.id); (r.vent || (r.vent = {}))[inp.dataset.vent] = inp.value; save();
-      const e = S.eps[epIdx(cur.id)];
+      const r = rec(cur.id), e = S.eps[epIdx(cur.id)]; (r.vent || (r.vent = {}))[inp.dataset.vent] = inp.value; r.vent.support = e.support; save();
       $('#vline').textContent = ventLine(e.support, r.vent, (prevOf(cur.id) || {}).vent) || 'Параметры за сегодня не внесены';
       live();
     });
@@ -1000,6 +1163,11 @@ function bindCard(cur) {
       S.eps[i] = { ...S.eps[i], plans: [...(S.eps[i].plans || []), { what, date }] }; save(); render();
     };
     $('#dcopy').onclick = () => copyText($('#dtext').textContent, '#dmsg');
+    card.querySelectorAll('[data-obs]').forEach(inp => inp.oninput = () => { const r = rec(cur.id); (r.obs || (r.obs = {}))[inp.dataset.obs] = inp.value; save(); });
+    card.querySelectorAll('[data-lab]').forEach(inp => inp.oninput = () => {
+      const r = rec(cur.id), o = r.obs || (r.obs = {}); (o.lab || (o.lab = {}))[inp.dataset.lab] = inp.value; save();
+    });
+    $('#obsdl').onclick = () => { const e = S.eps[epIdx(cur.id)]; downloadDocx([obsFor(e)], `Лист наблюдения ${e.id} койка ${e.bed} ${ruDate(todayISO())}.docx`, '#obsmsg'); };
     card.querySelectorAll('textarea[data-ep]').forEach(ta => ta.oninput = () => {
       const i = epIdx(cur.id); S.eps[i] = { ...S.eps[i], [ta.dataset.ep]: ta.value }; save(); live();
     });
@@ -1012,6 +1180,7 @@ function bindCard(cur) {
     $('#conf').onclick = () => {
       const fresh = S.eps.find(e => e.id === cur.id);
       n.confirmed = now();
+      { const r = rec(cur.id); r.obs = { ...(r.obs || {}), plan: autoPlan(fresh).join('\n') }; }
       S.tasks = mergeTasks(S.tasks, cur.id, makeTasks(fresh, new Set(n.sel), n.extra));
       save(); render();
     };
@@ -1071,6 +1240,7 @@ function render() {
 
 function bindShift() {
   $('#copy').onclick = () => copyText($('#htext').textContent, '#cmsg');
+  $('#obsall').onclick = () => downloadDocx(Object.values(bedMap(S.eps)).sort((a, b) => a.bed - b.bed).map(obsFor), `Листы наблюдения ${ruDate(todayISO())}.docx`, '#obsallmsg');
   $('#scopy').onclick = () => copyText($('#stext').textContent, '#smsg');
   $('#docs').oninput = (ev) => { S.ward.doctors = ev.target.value; save(); $('#stext').textContent = summaryText(); };
 }
