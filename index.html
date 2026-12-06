@@ -448,6 +448,15 @@ function rc_what(low) {
   return [...found.entries()].sort((a, b) => a[1] - b[1]).map(x => x[0]);
 }
 
+// «в 03:20», «в 3 часа» → время события сегодня; если оно позже текущего — значит вчера.
+function eventTime(text, now = new Date()) {
+  const m = String(text || '').toLowerCase().match(/(?:^|\s)в\s+(\d{1,2})(?::(\d{2})|\s*час)/);
+  if (!m || +m[1] > 23) return null;
+  const d = new Date(now); d.setHours(+m[1], m[2] ? +m[2] : 0, 0, 0);
+  if (d > now) d.setDate(d.getDate() - 1);
+  return d.toISOString();
+}
+
 function parsePhrase(text) {
   return rc_split(text).map(raw => {
     const low = raw.toLowerCase(), whenM = low.match(RC_WHEN), when = whenM ? whenM[1] : '';
@@ -456,7 +465,7 @@ function parsePhrase(text) {
     else if (/сейчас/.test(low) || (RC_STATE.test(low) && !RC_EVENT.test(low))) kind = 'state';
     else if (RC_EVENT.test(low)) kind = 'event';
     else if (RC_STATE.test(low)) kind = 'state';
-    const r = { kind, text: rc_cap(raw), what: '', when };
+    const r = { kind, text: rc_cap(raw), what: '', when, at: kind === 'task' ? null : eventTime(raw) };
     if (kind === 'task') {
       const w = rc_what(low);
       if (w.length) { r.what = w.join(', '); r.text = (w.every(x => rc_labs.includes(x)) ? 'Взять ' : 'Выполнить ') + r.what; }
@@ -1699,7 +1708,7 @@ function bindRound(cur) {
   const ok = $('#ph-ok');
   if (ok) ok.onclick = () => {
     const by = rd_by(), nowISO = new Date().toISOString();
-    for (const r of rd_rows[cur.id] || []) if (r.kind && r.text.trim()) S.recs.push(makeRec({ epId: cur.id, kind: r.kind, text: r.text.trim(), what: r.what, when: r.when, by, source: 'речь', now: nowISO }));
+    for (const r of rd_rows[cur.id] || []) if (r.kind && r.text.trim()) S.recs.push(makeRec({ epId: cur.id, kind: r.kind, text: r.text.trim(), what: r.what, when: r.when, by, source: 'речь', now: (r.kind !== 'task' && eventTime(r.text)) || nowISO }));
     delete rd_rows[cur.id]; n.phrase = ''; save(); render();
   };
   card_all('[data-rclose]').forEach(b => b.onclick = () => {
