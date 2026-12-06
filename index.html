@@ -142,6 +142,7 @@ em.w{background:var(--abg);color:var(--a)}em.d{background:transparent;color:var(
 .hbtns{display:flex;flex-direction:column;gap:6px}.chip.occ{background:var(--abg)}.mvblk{background:var(--accbg)}
 .imp summary{font-weight:600;cursor:pointer}.imr{display:flex;gap:8px;align-items:flex-start;padding:8px 0;border-bottom:1px solid var(--line)}.imr input{width:22px;height:22px;margin-top:2px}.imrows{margin-top:8px}
 .imr input{flex:0 0 22px}
+.dd-e{border-top:1px solid var(--line);padding:10px 0}.dd-e pre{white-space:pre-wrap;font:inherit;font-size:14px;margin:0 0 6px}.dd-e.empty pre{color:var(--mut)}
 </style>
 </head>
 <body data-role="doctor">
@@ -999,6 +1000,13 @@ function hourRows(days, id, date) {
     text: HOURLY.filter(([k]) => vt_has(hs[h][k])).map(([k, l, u]) => `${l} ${hs[h][k]}${u}`).join(', ') }));
 }
 
+// Последний замер по каждому показателю в промежутке (fromMs, toMs] — для записи дневника за 3 часа.
+function windowLast(days, id, fromMs, toMs) {
+  const out = {};
+  for (const { vals } of vt_entries(days, id, fromMs - 1, toMs - 1)) for (const [k, v] of Object.entries(vals)) if (vt_has(v)) out[k] = String(v).trim();
+  return out;
+}
+
 // Разбор текста первичного осмотра, скопированного из МИС (Дамумед), по полям карточки.
 // Правилами на телефоне, без интернета. Чего нет в тексте — не подставляется.
 const IM_HEADS = ['Жалобы', 'Акушерский анамнез', 'Анамнез жизни', 'Анамнез заболевания', 'Анамнез', 'Объективный статус', 'Объективно',
@@ -1046,6 +1054,45 @@ const IMPORT_FIELDS = [['dxFull', 'Диагноз'], ['ga', 'Срок геста
 function applyExam(ep, parsed, keys) {
   const out = { ...ep };
   for (const k of keys) if (parsed[k] !== undefined && parsed[k] !== '') out[k] = parsed[k];
+  return out;
+}
+
+// Дневник на сутки: 8 записей по 3 часа (08:00–08:00) в формате отделения.
+// Витальные — последний замер медсестры в промежутке; чего нет — «__», ничего не выдумывается.
+
+
+
+const DD_STEP = 3, DD_FIRST = 8;
+const dd_iso = (d) => d.toLocaleDateString('sv-SE');
+const dd_hm = (d) => d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', hour12: false });
+const dd_dot = (s) => { const t = String(s || '').trim(); return !t ? '' : /[.!?]$/.test(t) ? t : t + '.'; };
+const dd_low = (s) => s.charAt(0).toLowerCase() + s.slice(1);
+
+const dayStartOf = (now) => { const d = new Date(now); if (d.getHours() < DD_FIRST) d.setDate(d.getDate() - 1); return dd_iso(d); };
+
+function dd_vitals(e, v) {
+  const b = (x) => (x ? x : '__');
+  const rr = v.rr ? `ЧД- ${v.rr} в мин` : e.support && e.support !== '—' ? `ЧД-${e.support}` : 'ЧД- __ в мин';
+  return `${rr}  T- ${b(v.t)}  ЧСС- ${b(v.hr)} в мин.  SpO2 - ${b(v.spo2)}%  AD - ${b(v.bp)}`;
+}
+
+function dayDiary(e, { start, days = {}, recs = [], doctors = '' }) {
+  const out = [], exam = String(e.exam || '').trim(), why = String(e.stateWhy || '').trim().replace(/[.\s]+$/, '');
+  const state = `Состояние ребенка ${diaryState(e)}${why ? ', за счет ' + why : ''}.`;
+  const body = [/^состояние/i.test(exam) ? '' : state, exam ? dd_dot(exam) : '', /назначени[яе] по листу/i.test(exam) ? '' : 'Назначения по листу.'].filter(Boolean).join(' ');
+  const neuro = /неврологическ/i.test(exam) ? '' : 'Неврологический статус: прежний.';
+  for (let i = 0; i < 24 / DD_STEP; i++) {
+    const from = new Date(`${start}T${String(DD_FIRST).padStart(2, '0')}:00:00`); from.setHours(from.getHours() + i * DD_STEP);
+    const to = new Date(from); to.setHours(to.getHours() + DD_STEP);
+    const v = windowLast(days, e.id, from.getTime(), to.getTime());
+    const inW = (iso) => iso && Date.parse(iso) >= from.getTime() && Date.parse(iso) < to.getTime();
+    const mine = recs.filter(r => r.epId === e.id);
+    const ev = [...mine.filter(r => (r.kind === 'event' || r.kind === 'state') && inW(r.at)).map(r => ({ at: r.at, t: `${dd_hm(new Date(r.at))} — ${dd_low(dd_dot(r.text))}` })),
+      ...mine.filter(r => r.kind === 'task' && inW(r.done)).map(r => ({ at: r.done, t: `${dd_hm(new Date(r.done))} — ${r.text}${r.result ? ': ' + r.result : ''}.` }))]
+      .sort((a, b) => (a.at < b.at ? -1 : 1)).map(x => x.t);
+    const lines = [`${ruDate(dd_iso(from))}г. ${dd_hm(from)} - ${dd_hm(to)}`, dd_vitals(e, v), body, ...ev, neuro, doctors ? `Деж врачи: ${doctors}` : ''].filter(Boolean);
+    out.push({ from: from.toISOString(), to: to.toISOString(), filled: Object.keys(v).length > 0, text: lines.join('\n') });
+  }
   return out;
 }
 
@@ -1116,6 +1163,7 @@ function applyRemote(base, rows, pendingKeys) {
 }
 
 const maxStamp = (rows, cur) => rows.reduce((m, r) => (r.updated_at > m ? r.updated_at : m), cur || '');
+
 
 
 
@@ -1327,7 +1375,10 @@ function renderDoctor(cur) {
       <p id="dtext" class="pre">${esc(diaryText(cur))}</p>
       <p id="dstate" class="${n.confirmed ? 'ok' : 'warn'}">${n.confirmed ? 'Подтверждено в ' + n.confirmed + ' · задачи переданы медсестре' : 'Не подтверждено — медсестра задач не увидит'}</p>
       <div class="btns"><button class="primary" id="conf">Подтвердить</button><button class="ghost" id="dcopy">Копировать</button></div>
-      <p id="dmsg" class="muted"></p></div>`;
+      <p id="dmsg" class="muted"></p></div>
+    <div class="blk"><p class="h">Дневник на сутки <span class="src">по 3 часа, замеры из листа медсестры</span></p>
+      <p class="muted">Каждая запись берёт последний замер медсестры за свои 3 часа и события обхода по времени. Чего нет — «__». Проверьте перед переносом.</p>
+      <button class="primary" id="dd-go">Собрать дневник на сутки</button><div id="dd"></div></div>`;
 }
 
 // ---------- календарь обходов: любой день можно открыть и посмотреть ----------
@@ -1430,6 +1481,17 @@ function bindImport(cur) {
     S.eps[i] = applyExam(S.eps[i], im_parsed[cur.id], keys);
     if (keys.includes('support')) { const r = rec(cur.id); r.vent = { ...(r.vent || {}), support: S.eps[i].support }; }
     delete im_parsed[cur.id]; save(); render();
+  };
+}
+
+// ---------- дневник на сутки ----------
+function bindDayDiary(cur) {
+  $('#dd-go').onclick = () => {
+    const e = S.eps[epIdx(cur.id)] || cur, list = dayDiary(e, { start: dayStartOf(new Date()), days: S.days, recs: S.recs, doctors: S.ward.doctors || S.me || '' });
+    $('#dd').innerHTML = list.map((x, i) => `<div class="dd-e${x.filled ? '' : ' empty'}"><pre>${esc(x.text)}</pre><button class="ghost" data-ddcopy="${i}">Копировать</button> <span class="muted" id="ddm${i}"></span></div>`).join('')
+      + '<div class="btns"><button class="ghost" id="dd-all">Копировать все</button></div><p id="ddma" class="muted"></p>';
+    card_all('[data-ddcopy]').forEach(b => b.onclick = () => copyText(list[+b.dataset.ddcopy].text, '#ddm' + b.dataset.ddcopy));
+    $('#dd-all').onclick = () => copyText(list.map(x => x.text).join('\n\n'), '#ddma');
   };
 }
 
@@ -1612,6 +1674,7 @@ function bindCard(cur) {
     });
     bindRound(cur);
     bindImport(cur);
+    bindDayDiary(cur);
     const live = () => { $('#dtext').textContent = diaryText(cur); };
     card.querySelectorAll('[data-vent]').forEach(inp => inp.oninput = () => {
       const r = rec(cur.id), e = S.eps[epIdx(cur.id)]; (r.vent || (r.vent = {}))[inp.dataset.vent] = inp.value; r.vent.support = e.support; save();
