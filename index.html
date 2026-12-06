@@ -1,0 +1,1209 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>Обход ОРИТН</title>
+<style>
+/* VOICE: спокойный клинический инструмент. IDEA: магнитная доска поста + карта ребёнка.
+   PICTURE: табло коек как плитки доски, карточка с крупным номером койки.
+   COLOUR: глубокий бирюзово-сосновый, бумажный фон, коралл только для тяжёлых. TYPE: системный гротеск, табличные цифры.
+   LAYOUT: телефон — столбец; от 900px — табло слева, карточка справа. */
+:root{color-scheme:light dark;
+ --bg:light-dark(#eef1ee,#0b1416);--card:light-dark(#ffffff,#13212a);--ink:light-dark(#13262b,#e4eded);--mut:light-dark(#5d6f72,#94a7aa);
+ --line:light-dark(#dce3df,#24363d);--deep:light-dark(#0e3a42,#0a2a30);--acc:light-dark(#0f6b6b,#5cc4b9);--accbg:light-dark(#dff0ec,#163a3a);
+ --g:light-dark(#2f7d5b,#6fcf9f);--gbg:light-dark(#e6f3ec,#15302a);--a:light-dark(#9a6a10,#f0c060);--abg:light-dark(#fbf0d8,#352a12);
+ --r:light-dark(#b23a26,#ff8d76);--rbg:light-dark(#fbe5df,#3a1d18);--paper:light-dark(#f6f8f6,#0f1b20)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow-x:clip;font-variant-numeric:tabular-nums}
+button{font:inherit;font-size:14px;min-height:44px;padding:8px 14px;border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--ink);cursor:pointer}
+button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+
+.top{position:sticky;top:0;z-index:5;background:var(--deep);color:#fff;display:grid;grid-template-columns:1fr auto;gap:8px 12px;align-items:center;padding:10px max(3vw,12px)}
+.brand h1{font-size:19px;font-weight:700;margin:0;letter-spacing:-.01em}.brand span{font-size:12px;color:#a9d3cc}
+.roles{grid-column:1/-1;display:grid;grid-template-columns:repeat(3,1fr);background:#ffffff1a;border-radius:12px;padding:3px;gap:3px}
+.roles button{background:transparent;border:0;color:#d5ebe7;min-height:40px;border-radius:9px;font-weight:600}
+.roles button[aria-pressed=true]{background:#fff;color:var(--deep)}
+.tools{grid-row:1;grid-column:2;display:flex;gap:6px}
+.top .ghost{background:transparent;color:#fff;border-color:#ffffff55;min-height:38px;padding:6px 10px;font-size:13px}
+@media(min-width:900px){.top{grid-template-columns:auto 1fr auto}.roles{grid-column:2;grid-row:1;max-width:420px;justify-self:center;width:100%}.tools{grid-column:3}}
+
+main{max-width:1240px;margin:0 auto;padding:12px max(3vw,12px) 32px}
+.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-bottom:12px}
+.stat{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:8px 10px}
+.stat span{display:block;font-size:12px;color:var(--mut);line-height:1.2}.stat b{font-size:24px;line-height:1.2}.stat small{font-size:13px;color:var(--mut);font-weight:500}
+.layout{display:grid;gap:14px}
+@media(min-width:900px){.layout{grid-template-columns:minmax(0,5fr) minmax(0,6fr);align-items:start}.boardwrap{position:sticky;top:84px}}
+
+.hall{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:8px 8px 10px;margin-bottom:8px}
+.hall-t{margin:0 2px 6px;font-size:13px;font-weight:700;display:flex;justify-content:space-between}.hall-t span{color:var(--mut);font-weight:500}
+.row{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:5px}
+.bed{min-height:64px;padding:4px 2px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:0;line-height:1.15;border-width:1.5px;position:relative}
+.bed b{font-size:20px;font-weight:700}.bed span{font-size:10px;color:var(--mut);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bed.free{background:transparent;border-style:dashed;color:var(--mut)}.bed.free b{font-weight:500;font-size:16px}
+.s1{background:var(--gbg);border-color:color-mix(in srgb,var(--g) 35%,transparent)}
+.s2{background:var(--abg);border-color:color-mix(in srgb,var(--a) 45%,transparent)}
+.s3{background:var(--rbg);border-color:color-mix(in srgb,var(--r) 55%,transparent)}
+.bed.sel{outline:3px solid var(--acc);outline-offset:1px}
+.marks{display:flex;gap:2px;font-style:normal;min-height:14px;margin-top:2px}
+em{font-style:normal;font-size:10px;font-weight:700;line-height:14px;padding:0 3px;border-radius:4px;background:var(--accbg);color:var(--acc)}
+em.t{background:var(--deep);color:#fff}em.ok{background:transparent;color:var(--g)}
+.legend{font-size:12px;color:var(--mut);display:flex;flex-wrap:wrap;gap:4px 8px;align-items:center;margin:4px 2px}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:-3px}.d1{background:var(--g)}.d2{background:var(--a)}.d3{background:var(--r)}
+
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;overflow:hidden}
+.cardhead{display:flex;gap:12px;align-items:center;padding:14px 16px;border-bottom:1px solid var(--line)}
+.cardhead.plain{background:var(--paper)}
+.num{font-size:40px;font-weight:800;line-height:1;min-width:52px;text-align:center;letter-spacing:-.03em}
+.who{flex:1}.who h2{font-size:18px;margin:0;line-height:1.25}.who p{margin:2px 0 0;font-size:13px;color:var(--mut)}
+.cardhead .ghost{background:var(--card)}
+.arm{background:var(--rbg)!important;color:var(--r)!important;border-color:var(--r)!important}
+.proto{font-size:12px;color:var(--acc);background:var(--accbg);padding:4px 10px;border-radius:6px;margin:12px 16px 0;display:inline-block}
+.blk{border-top:1px solid var(--line);padding:12px 16px}.cardhead+.blk,.proto+.blk{border-top:0}
+.blk p{margin:0 0 6px}
+.h{font-size:13px;color:var(--mut);font-weight:700;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+.src{font-size:11px;font-weight:600;color:var(--acc);background:var(--accbg);padding:1px 7px;border-radius:20px}
+.lbl{font-size:12px;color:var(--mut);margin:8px 0 4px!important}
+.muted{color:var(--mut);font-size:14px}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{font-size:14px;min-height:40px;padding:6px 11px;border-radius:20px}
+.chip.on{background:var(--accbg);border-color:var(--acc);color:var(--acc);font-weight:600}
+.chip.stop{background:var(--rbg);border-color:var(--r);color:var(--r);font-weight:600}
+.chip.st1.on{background:var(--gbg);color:var(--g);border-color:var(--g)}.chip.st2.on{background:var(--abg);color:var(--a);border-color:var(--a)}.chip.st3.on{background:var(--rbg);color:var(--r);border-color:var(--r)}
+.abx{display:flex;justify-content:space-between;align-items:center;gap:6px;padding:6px 0;flex-wrap:wrap}.abx small{color:var(--mut)}
+.seg{display:flex;gap:4px}
+details{margin-top:6px}summary{cursor:pointer;color:var(--acc);font-size:14px;font-weight:600;padding:8px 0;min-height:40px}
+input,select{font:inherit;font-size:16px;width:100%;min-height:44px;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:var(--paper);color:var(--ink)}
+label{display:block;font-size:13px;color:var(--mut);margin:6px 0}
+.diary{background:var(--paper)}
+#dtext{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px;font-size:15px}
+.ok{color:var(--g);font-size:13px;font-weight:600}.warn{color:var(--a);font-size:13px;font-weight:600}.err{color:var(--r);font-size:13px;min-height:1em}
+.primary{background:var(--acc);color:light-dark(#fff,#04201e);border-color:var(--acc);width:100%;font-weight:700;font-size:15px;min-height:48px}
+.ghost{background:transparent}
+.tl{list-style:none;padding:0;margin:6px 0 0;display:grid;gap:4px}
+.tl li{font-size:14px;padding:4px 10px;border-left:3px solid var(--a);background:var(--paper);border-radius:0}
+.tl li small{color:var(--mut)}.tl li.k1{border-left-color:var(--acc)}.tl li.k2{border-left-color:var(--g)}
+.task{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid var(--line)}
+.task:last-child{border-bottom:0}.task b{display:block;font-size:15px}.task small{color:var(--mut);font-size:13px}
+.task .done{color:var(--g);font-weight:700;font-size:13px}.task.k2 b{color:var(--mut);text-decoration:line-through}
+.sheet{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:2px 10px}
+@media(min-width:600px){.sheet{grid-template-columns:repeat(3,minmax(0,1fr))}}
+.shift{border-left:4px solid transparent}.shift.s1{border-left-color:var(--g);background:var(--card)}.shift.s2{border-left-color:var(--a);background:var(--card)}.shift.s3{border-left-color:var(--r);background:var(--card)}
+.link{border:0;background:none;padding:0;min-height:32px;color:var(--ink);font-weight:700;text-align:left;font-size:14px}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;font:14px/1.5 ui-monospace,Menlo,Consolas,monospace;background:var(--paper);border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin:0 0 8px}
+.demo{font-size:12px;color:var(--mut);text-align:center;margin:16px 0 0}
+@media(max-width:420px){.stat b{font-size:20px}.bed{min-height:58px}.bed b{font-size:17px}.num{font-size:34px;min-width:44px}}
+
+#print{display:none}
+body.preview main{display:none}body.preview .roles{visibility:hidden}
+body.preview #print{display:block;max-width:760px;margin:0 auto;padding:12px}
+body.preview .page{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin-bottom:12px}
+.line{border-bottom:1px solid #aaa;height:26px}
+@media print{.top,main{display:none}#print{display:block}.page{page-break-after:always;font-size:13px;color:#000;background:#fff;border:0}.page h2{font-size:16px}}
+.who p.dx{color:var(--ink);font-size:13px;margin-top:4px}
+.bed span.sup{font-weight:700;color:var(--ink)}
+.bed span.nm{font-size:10px;font-weight:600;color:var(--ink)}
+.who p.nmh{margin:0 0 2px;font-size:15px;font-weight:700;color:var(--ink)}
+.pre{white-space:pre-line}
+.btns{display:flex;gap:8px;flex-wrap:wrap}.btns .primary{flex:1}
+.row2{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:3px 0;font-size:15px}
+.row2.due span{color:var(--r);font-weight:600}
+.x{min-height:36px;min-width:36px;padding:0;border-radius:10px;background:transparent;color:var(--mut)}
+.add{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}.add select,.add input{flex:1 1 150px}.add button{flex:0 0 auto}
+em.due{background:var(--r);color:#fff}
+.shift p{margin:2px 0;font-size:14px}.shift p.watch{color:var(--r);font-weight:600}.shift p.ti{color:var(--ink)}
+#stext,#htext{white-space:pre-wrap;font:13px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--paper);padding:10px;border-radius:10px;overflow-x:auto}
+textarea{font:inherit;font-size:16px;width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:var(--paper);color:var(--ink);resize:vertical}
+.pill{min-height:28px;padding:2px 10px;font-size:12px;border-radius:999px;background:transparent;color:#cfe;border:1px solid #ffffff44;margin-left:6px}
+.pill.ok{color:#9fe6c4}.pill.off{color:#ffc9b8;border-color:#ffc9b866}
+.auth{position:fixed;inset:0;background:#0b1416cc;display:grid;place-items:center;z-index:50;padding:16px}
+.authbox{background:var(--card);border-radius:16px;padding:20px;max-width:380px;width:100%;display:grid;gap:8px}.authbox h2{margin:0}
+[hidden]{display:none!important}
+</style>
+</head>
+<body data-role="doctor">
+<header class="top">
+  <div class="brand"><h1>Обход ОРИТН</h1><span id="today"></span> <button id="sync" class="pill" hidden></button></div>
+  <nav class="roles" aria-label="Роль">
+    <button data-role="doctor">Врач</button><button data-role="nurse">Медсестра</button><button data-role="shift">Смена</button>
+  </nav>
+  <div class="tools"><button id="printBtn" class="ghost">Лист обхода</button><button id="resetBtn" class="ghost">Сброс</button></div>
+</header>
+<main>
+  <div id="stats" class="stats"></div>
+  <div class="layout">
+    <section class="boardwrap">
+      <div id="board"></div>
+      <p class="legend"><i class="d1"></i>стабилен <i class="d2"></i>наблюдать <i class="d3"></i>тяжёлый · <em>АБ</em> антибиотик · <em class="t">2</em> открытые задачи · <em class="due">!</em> плановое сегодня</p>
+    </section>
+    <section id="card" class="card"></section>
+  </div>
+  <p class="demo">Прототип на выдуманных детях. Данные хранятся только в этом браузере, никуда не отправляются.</p>
+</main>
+<div id="print"></div>
+<div id="auth" class="auth" hidden><div class="authbox"><h2>Вход в общую базу</h2>
+  <p class="muted">Вход по email и паролю. Видеть данные могут только сотрудники, добавленные заведующим.</p>
+  <label>Email<input id="au-email" type="email" autocomplete="username"></label>
+  <label>Пароль<input id="au-pass" type="password" autocomplete="current-password"></label>
+  <p id="au-msg" class="err"></p>
+  <div class="btns"><button class="primary" id="au-in">Войти</button><button class="ghost" id="au-up">Регистрация</button></div></div></div>
+<script>
+globalThis.OBHOD_SERVER = {"url":"https://qeqimipcmmitbqfvrdri.supabase.co","key":"sb_publishable_5cMyinx244v1ApijJbpMnA_9y7cja0a"};
+(() => {
+// Перечни взяты из 29 клинических протоколов МЗ РК (neo-pro/data/protocols.json).
+// Все пациенты выдуманные.
+
+const ABX = [
+  'Ампициллин', 'Бензилпенициллин', 'Оксациллин', 'Амоксициллин', 'Гентамицин', 'Амикацин',
+  'Цефазолин', 'Цефуроксим', 'Цефотаксим', 'Цефтриаксон', 'Цефтазидим', 'Цефепим',
+  'Меропенем', 'Пиперациллин/тазобактам', 'Ванкомицин', 'Клиндамицин', 'Метронидазол', 'Эритромицин',
+  'Флуконазол', 'Нистатин', 'Ганцикловир', 'Валганцикловир',
+];
+
+const LABS = [
+  { group: 'Кровь', items: ['ОАК с формулой', 'I/T индекс', 'Тромбоциты', 'Hb / Ht', 'Ретикулоциты'] },
+  { group: 'Инфекция', items: ['СРБ', 'Прокальцитонин', 'Гемокультура', 'Посев мочи / ОАМ', 'Ликвор (люмбальная пункция)', 'Посев из трахеи', 'Мазок/посев: глаза, пупок, кожа', 'ПЦР (ЦМВ)', 'Серология (TORCH)'] },
+  { group: 'КЩС и обмен', items: ['КЩС', 'Лактат', 'Глюкоза', 'Na, K', 'Ca', 'Mg', 'Фосфор, ЩФ', 'Осмолярность', 'Аммиак', 'Аминокислоты / орг. кислоты'] },
+  { group: 'Биохимия', items: ['Билирубин', 'Мочевина, креатинин', 'АЛТ, АСТ', 'Альбумин, общий белок', 'Триглицериды'] },
+  { group: 'Гемостаз и кровь', items: ['Группа крови, резус', 'Проба Кумбса', 'Коагулограмма'] },
+  { group: 'Гормоны', items: ['ТТГ, Т4', 'Кортизол'] },
+];
+
+const INSTR = [
+  'Рентген ОГК', 'Рентген брюшной полости', 'Контрастная рентгенография', 'УЗИ лёгких', 'НСГ', 'ЭхоКГ',
+  'УЗИ брюшной полости', 'Допплерография', 'ЭКГ', 'аЭЭГ / ЭЭГ', 'Церебральная оксиметрия', 'КТ', 'МРТ',
+  'Пред/постдуктальная SpO₂', 'Осмотр глазного дна (РН)', 'Аудиоскрининг',
+];
+
+const PROTOCOL_SETS = {
+  'Сепсис': { protocol: 'Сепсис новорождённых, №185 (2023)',
+    labs: ['СРБ', 'Прокальцитонин', 'Гемокультура', 'ОАК с формулой', 'I/T индекс', 'Ликвор (люмбальная пункция)', 'Посев мочи / ОАМ'],
+    instr: [], abx: ['Ампициллин', 'Гентамицин'] },
+  'РДС': { protocol: 'РДС, №4 (2016)',
+    labs: ['КЩС', 'Лактат', 'Глюкоза', 'ОАК с формулой'],
+    instr: ['Рентген ОГК', 'НСГ', 'ЭхоКГ', 'Пред/постдуктальная SpO₂'], abx: [] },
+  'НЭК': { protocol: 'НЭК, №185 (2023)',
+    labs: ['ОАК с формулой', 'Тромбоциты', 'СРБ', 'Прокальцитонин', 'Гемокультура', 'КЩС', 'Лактат', 'Na, K'],
+    instr: ['Рентген брюшной полости', 'УЗИ брюшной полости'], abx: ['Ампициллин', 'Гентамицин', 'Метронидазол'] },
+};
+
+const ep = (bed, diagnosis, dayOfLife, weight, status, vitals, events, results, abx = []) => ({
+  id: 'Э-' + (400 + bed), bed, diagnosis, dayOfLife, weight, status, vitals, events, results,
+  abx: abx.map(([name, day]) => ({ name, day, action: 'cont' })), archived: false,
+});
+
+const DEMO_EPISODES = [
+  ep(1, 'Наблюдение', 6, 2100, 1, 'ЧСС 138–152, ЧД 40–48, SpO₂ 95–98, АД 72/40 (52), t 36,6–37,0', 'Без апноэ и десатураций', 'Анализов за сутки нет'),
+  ep(2, 'РДС', 9, 1600, 1, 'ЧСС 140–156, ЧД 44–54, SpO₂ 92–96, АД 68/36 (48), t 36,7–37,0', 'CPAP, FiO₂ 0,21–0,25', 'КЩС: pH 7,36'),
+  ep(3, 'РДС', 4, 1450, 3, 'ЧСС 139–160, ЧД 44–52, SpO₂ 89–95, АД 81/41 (58), t 36,7–37,0', '2 апноэ (02:10, 05:40), FiO₂ 0,30→0,40', 'КЩС: pH 7,31, лактат 2,1. НСГ без динамики. ЭТТ: 4-е сутки', [['Ампициллин', 3], ['Гентамицин', 3]]),
+  ep(5, 'Наблюдение', 3, 3200, 2, 'ЧСС 128–150, ЧД 38–46, SpO₂ 94–97, АД 70/38 (50), t 36,8–37,2', 'Срыгивания ×2', 'Билирубин 210 мкмоль/л, фототерапия'),
+  ep(6, 'РДС', 12, 1100, 1, 'ЧСС 150–165, ЧД 50–58, SpO₂ 91–95, АД 54/30 (40), t 36,6–36,9', 'nCPAP, без апноэ', 'Энтеральное питание 120 мл/кг'),
+  ep(8, 'Наблюдение', 2, 2900, 1, 'ЧСС 130–146, ЧД 40–50, SpO₂ 96–99, АД 66/38 (48), t 36,7–37,0', 'Без событий', 'Глюкоза 3,4–4,1 ммоль/л'),
+  ep(9, 'Сепсис', 7, 2400, 2, 'ЧСС 155–172, ЧД 48–60, SpO₂ 93–96, АД 60/32 (42), t 37,4–37,9', 'Вялость, мраморность', 'СРБ 28 мг/л', [['Цефотаксим', 2]]),
+  ep(10, 'Наблюдение', 5, 1950, 1, 'ЧСС 140–150, ЧД 42–50, SpO₂ 95–98, АД 64/36 (46), t 36,6–37,0', 'Без событий', 'Анализов за сутки нет'),
+  ep(12, 'Сепсис', 2, 1980, 3, 'ЧСС 150–172, ЧД 58–66, SpO₂ 88–93, АД 70/38 (50), t 36,5–36,9', '1 десатурация, FiO₂ 0,35→0,45', 'КЩС: pH 7,28, лактат 3,0. СРБ 46 мг/л. Гемокультура в работе. ЭТТ: 2-е сутки', [['Ампициллин', 2], ['Гентамицин', 2]]),
+  ep(13, 'Наблюдение', 8, 2600, 1, 'ЧСС 136–150, ЧД 40–48, SpO₂ 96–99, АД 70/40 (50), t 36,6–36,9', 'Без событий', 'Анализов за сутки нет'),
+  ep(15, 'НЭК', 14, 1350, 2, 'ЧСС 160–178, ЧД 50–62, SpO₂ 90–95, АД 58/30 (40), t 36,4–37,6', 'Вздутие живота, остаток по зонду 4 мл с желчью', 'Тромбоциты 98×10⁹/л. Рентген: пневматоз кишечника', [['Ампициллин', 1], ['Гентамицин', 1], ['Метронидазол', 1]]),
+  ep(17, 'Наблюдение', 4, 3400, 1, 'ЧСС 128–144, ЧД 38–46, SpO₂ 97–99, АД 74/42 (54), t 36,6–37,0', 'Без событий', 'Анализов за сутки нет'),
+  ep(18, 'РДС', 3, 1700, 1, 'ЧСС 142–158, ЧД 46–56, SpO₂ 92–96, АД 60/34 (44), t 36,6–37,0', 'nCPAP, FiO₂ 0,25', 'Сурфактант введён в 1-е сутки'),
+  ep(20, 'Наблюдение', 10, 2200, 2, 'ЧСС 140–162, ЧД 44–56, SpO₂ 93–96, АД 62/34 (44), t 36,6–37,1', 'Апноэ ×1 (03:20)', 'Анализов за сутки нет'),
+];
+
+
+
+function toggle(sel, item) {
+  const s = new Set(sel);
+  s.has(item) ? s.delete(item) : s.add(item);
+  return s;
+}
+
+function abxAction(ep, name, action) {
+  let abx = ep.abx.map(a => ({ ...a }));
+  const cur = abx.find(a => a.name === name);
+  if (action === 'start') {
+    if (!cur) abx.push({ name, day: 1, action: 'new' });
+  } else if (cur) {
+    if (cur.action === 'new' && action === 'stop') abx = abx.filter(a => a !== cur);
+    else if (cur.action !== 'new') cur.action = action;
+  }
+  return { ...ep, abx };
+}
+
+function suggested(diagnosis) {
+  const s = PROTOCOL_SETS[diagnosis];
+  return s ? { labs: [...s.labs], instr: [...s.instr], abx: [...s.abx] } : { labs: [], instr: [], abx: [] };
+}
+
+const ALL_LABS = LABS.flatMap(g => g.items);
+
+// Анализы и обследования, выбранные на обходе, в порядке перечней.
+function planLabs(ep, sel) {
+  return [...ALL_LABS.filter(x => sel.has(x)), ...INSTR.filter(x => sel.has(x))];
+}
+
+function planParts(ep, sel) {
+  const cont = ep.abx.filter(a => a.action === 'cont').map(a => `${a.name} (${a.day}-е сутки)`);
+  const start = ep.abx.filter(a => a.action === 'new').map(a => a.name);
+  const stop = ep.abx.filter(a => a.action === 'stop').map(a => a.name);
+  const labs = ALL_LABS.filter(x => sel.has(x));
+  const instr = INSTR.filter(x => sel.has(x));
+  const plan = [];
+  if (cont.length) plan.push('Продолжить: ' + cont.join(', '));
+  if (start.length) plan.push('Начать: ' + start.join(', '));
+  if (stop.length) plan.push('Отменить: ' + stop.join(', '));
+  if (labs.length) plan.push('Анализы: ' + labs.join(', '));
+  if (instr.length) plan.push('Обследования: ' + instr.join(', '));
+  return plan;
+}
+
+function buildDiary(ep, sel) {
+  const state = [ep.vitals, ep.events, ep.results].filter(Boolean).map(s => s.replace(/\.$/, '')).join('. ');
+  const plan = planParts(ep, sel);
+  return `Состояние: ${state}. ` + (plan.length ? plan.join('. ') + '.' : 'План: решения обхода не выбраны.');
+}
+
+function transfer(eps, id) {
+  return eps.map(e => (e.id === id ? { ...e, archived: true } : e));
+}
+
+function admit(eps, bed, data) {
+  if (eps.some(e => e.bed === bed && !e.archived)) throw new Error('Койка занята');
+  const n = Math.max(499, ...eps.map(e => +e.id.slice(2))) + 1;
+  const ep = { diagnosis: 'Наблюдение', dayOfLife: 1, weight: 0, status: 1, vitals: '', events: '', results: '',
+    ...data, id: 'Э-' + n, bed, abx: [], archived: false };
+  return [...eps, ep];
+}
+
+function bedMap(eps) {
+  const m = {};
+  eps.filter(e => !e.archived).forEach(e => { m[e.bed] = e; });
+  return m;
+}
+
+// ---- Роли: задачи медсестры, лист медсестры, передача смены ----
+const STEPS = {
+  lab: ['Назначено', 'Взято', 'Результат получен'],
+  instr: ['Назначено', 'Выполнено', 'Описание получено'],
+  'abx-start': ['Назначено', 'Начато'],
+  'abx-stop': ['Назначено', 'Отменено'],
+  other: ['Назначено', 'Выполнено'],
+};
+
+function makeTasks(ep, sel, extra) {
+  const t = (kind, title) => ({ id: ep.id + ':' + title, epId: ep.id, kind, title, step: 0 });
+  const out = [];
+  ALL_LABS.filter(x => sel.has(x)).forEach(x => out.push(t('lab', x)));
+  INSTR.filter(x => sel.has(x)).forEach(x => out.push(t('instr', x)));
+  ep.abx.filter(a => a.action === 'new').forEach(a => out.push(t('abx-start', 'Начать: ' + a.name)));
+  ep.abx.filter(a => a.action === 'stop').forEach(a => out.push(t('abx-stop', 'Отменить: ' + a.name)));
+  if (extra && extra.trim()) out.push(t('other', extra.trim()));
+  return out;
+}
+
+function mergeTasks(all, epId, next) {
+  const mine = all.filter(x => x.epId === epId);
+  const keep = mine.filter(x => x.step > 0 || next.some(n => n.id === x.id));
+  const add = next.filter(n => !keep.some(x => x.id === n.id));
+  return [...all.filter(x => x.epId !== epId), ...keep, ...add];
+}
+
+function advance(tasks, id) {
+  return tasks.map(x => (x.id === id && x.step < STEPS[x.kind].length - 1 ? { ...x, step: x.step + 1 } : x));
+}
+
+const SHEET_FIELDS = [
+  ['weight', 'масса', ' г'], ['hr', 'ЧСС', ''], ['rr', 'ЧД', ''], ['spo2', 'SpO₂', '%'], ['bp', 'АД', ''], ['t', 't°', ''],
+  ['diuresis', 'диурез', ' мл'], ['stool', 'стул', ''], ['vomit', 'срыгивания/рвота', ''], ['feed', 'питание', ' мл'],
+  ['apnea', 'апноэ', ''], ['suction', 'санация', ''], ['position', 'положение', ''],
+];
+
+function nurseSummary(sheet) {
+  return SHEET_FIELDS.filter(([k]) => sheet && String(sheet[k] ?? '').trim())
+    .map(([k, label, unit]) => `${label} ${String(sheet[k]).trim()}${unit}`).join(', ');
+}
+
+const isOpen = (x) => x.step < STEPS[x.kind].length - 1;
+
+function handoverText(eps, tasks, notes) {
+  return eps.filter(e => !e.archived).sort((a, b) => a.bed - b.bed).map(e => {
+    const open = tasks.filter(x => x.epId === e.id && isOpen(x));
+    const n = notes[e.id];
+    return [`Койка ${e.bed} · ${e.id} · ${e.diagnosis}`,
+      n && n.confirmed ? `Обход подтверждён в ${n.confirmed}` : 'Обход не подтверждён',
+      ...open.map(x => `• ${x.title} — ${STEPS[x.kind][x.step]}`)].join('\n');
+  }).join('\n\n');
+}
+
+// ---- Отделение: залы, сутки жизни, стартовый список ----
+const DEFAULT_HALLS = [0, 1, 2].map(z => [1, 2, 3, 4, 5, 6, 7].map(i => z * 7 + i));
+
+function hallOf(bed, halls) {
+  const i = halls.findIndex(h => h.includes(bed));
+  return i < 0 ? null : i + 1;
+}
+
+// Сутки жизни на сегодня: в списке хранится сутки на дату списка, а не дата рождения.
+function dayNow(ep, today) {
+  if (!ep.asOf) return ep.dayOfLife;
+  const d = Math.round((Date.parse(today) - Date.parse(ep.asOf)) / 86400000);
+  return ep.dayOfLife + Math.max(0, d || 0);
+}
+
+const SEVERITY = { 'ИВЛ': 3, 'ВЧИВЛ': 3, 'nCPAP': 2, 'CPAP': 2, 'DuoPAP': 2 };
+function seedEpisodes(seed) {
+  return seed.eps.map(e => ({
+    diagnosis: 'Наблюдение', dxFull: '', ga: '', birthWeight: 0, support: '', hist: '', from: 'Наш роддом', counters: [], plans: [], watch: '',
+    events: '', results: '', ...e,
+    id: 'Э-' + (400 + e.bed), status: e.status || SEVERITY[e.support] || 1,
+    vitals: 'не внесены', asOf: seed.asOf, abx: [], archived: false,
+  }));
+}
+
+// Дописывает в сохранённые эпизоды поля стартового списка, которых там ещё нет (например, фамилию). Введённое вручную не трогает.
+function fillFromSeed(eps, seeded) {
+  return eps.map(e => {
+    const s = seeded.find(x => x.id === e.id && x.bed === e.bed);
+    if (!s) return e;
+    const add = {};
+    for (const k of ['name', 'dxFull', 'ga', 'birthWeight', 'support', 'hist', 'asOf', 'from']) if (e[k] === undefined && s[k]) add[k] = s[k];
+    return Object.keys(add).length ? { ...e, ...add } : e;
+  });
+}
+
+// Клиника по дням: дыхание, масса, счётчики, плановое, полный дневник, сводка отделения, лист дежурного, инфузия.
+// Чистые функции, без DOM. Даты — строки YYYY-MM-DD.
+
+
+const VENT_FIELDS = {
+  'ИВЛ': [['mode', 'Режим', ''], ['pip', 'PIP', ''], ['peep', 'PEEP', ''], ['rate', 'ЧД', ''], ['ti', 'Tвд', ''], ['fio2', 'FiO₂', ''], ['map', 'MAP', '']],
+  'ВЧИВЛ': [['map', 'MAP', ''], ['amp', 'Амплитуда', ''], ['freq', 'Частота', ' Гц'], ['fio2', 'FiO₂', '']],
+  'CPAP': [['peep', 'CPAP', ' см H₂O'], ['fio2', 'FiO₂', ''], ['flow', 'Поток', ' л/мин']],
+  'nCPAP': [['peep', 'CPAP', ' см H₂O'], ['fio2', 'FiO₂', ''], ['flow', 'Поток', ' л/мин']],
+  'DuoPAP': [['pip', 'Phigh', ''], ['peep', 'PEEP', ''], ['map', 'MAP', ''], ['rate', 'ЧД', ''], ['ti', 'Ti', ''], ['flow', 'Поток', ' л/мин'], ['fio2', 'FiO₂', '']],
+  'O₂': [['flow', 'Поток', ' л/мин'], ['fio2', 'FiO₂', '']],
+};
+
+const COUNTER_KINDS = ['ИВЛ', 'ЭТТ', 'ПВК', 'ЦВК', 'PICC', 'Пупочный венозный катетер', 'Пупочный артериальный катетер',
+  'Желудочный зонд', 'Мочевой катетер', 'Дренаж', 'Сурфактант'];
+
+const STATUS_DIARY = { 1: 'стабильное', 2: 'средней степени тяжести', 3: 'тяжелое' };
+const INVASIVE = ['ИВЛ', 'ВЧИВЛ'];
+const NONINVASIVE = ['CPAP', 'nCPAP', 'DuoPAP'];
+// Правило отделения: инвазивная вентиляция — крайне тяжёлое, CPAP/nCPAP/DuoPAP — тяжёлое; иначе — по отметке врача.
+function diaryState(e) {
+  if (INVASIVE.includes(e.support)) return 'крайне-тяжелое';
+  if (NONINVASIVE.includes(e.support)) return 'тяжелое';
+  return STATUS_DIARY[e.status] || '';
+}
+
+const daysBetween = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 86400000);
+const ruDate = (iso) => iso.split('-').reverse().join('.');
+
+function num(v) {
+  const m = String(v ?? '').replace(',', '.').match(/-?\d+(?:\.\d+)?/);
+  return m ? parseFloat(m[0]) : null;
+}
+function trend(cur, prev) {
+  const a = num(cur), b = num(prev);
+  if (a === null || b === null || a === b) return '';
+  return a > b ? '↑' : '↓';
+}
+
+function prevDate(days, id, today) {
+  const ds = Object.keys(days[id] || {}).filter(d => d < today).sort();
+  return ds.length ? ds[ds.length - 1] : null;
+}
+// Последняя запись с данными по ключу (vent/sheet) не позже today.
+function latest(days, id, today, key) {
+  const ds = Object.keys(days[id] || {}).filter(d => d <= today).sort().reverse();
+  for (const d of ds) {
+    const v = days[id][d][key];
+    if (v && Object.values(v).some(x => String(x ?? '').trim())) return { date: d, value: v };
+  }
+  return null;
+}
+
+function ventLine(support, vent, prev) {
+  const f = VENT_FIELDS[support];
+  if (!f || !vent) return '';
+  const parts = f.filter(([k]) => String(vent[k] ?? '').trim()).map(([k, l, u]) => {
+    const v = String(vent[k]).trim();
+    if (k === 'mode') return v;
+    const t = prev ? trend(v, prev[k]) : '';
+    return `${l} ${v}${u}${t ? ` ${t} (было ${String(prev[k]).trim()})` : ''}`;
+  });
+  return parts.length ? `${support}: ${parts.join(', ')}` : '';
+}
+
+function curWeight(ep, days, today) {
+  const ds = Object.keys(days[ep.id] || {}).filter(d => d <= today).sort().reverse();
+  for (const d of ds) {
+    const w = num(days[ep.id][d].sheet && days[ep.id][d].sheet.weight);
+    if (w) return { g: w, date: d };
+  }
+  if (ep.weight) return { g: ep.weight, date: null };
+  if (ep.birthWeight) return { g: ep.birthWeight, date: null, birth: true };
+  return null;
+}
+
+// Постконцептуальный возраст: срок при рождении + прожитые сутки (1-е сутки жизни = день рождения).
+function pma(ga, dol) {
+  const m = String(ga || '').match(/^(\d{2})(?:\+(\d))?$/);
+  if (!m) return '';
+  const t = +m[1] * 7 + +(m[2] || 0) + dol - 1;
+  return `${Math.floor(t / 7)}+${t % 7}`;
+}
+
+function abxDay(a, today) {
+  if (a.since) return daysBetween(a.since, today) + 1;
+  if (a.asOf) return a.day + Math.max(0, daysBetween(a.asOf, today));
+  return a.day;
+}
+function counterText(c, today) {
+  const d = daysBetween(c.since, today) + 1;
+  return c.kind === 'Сурфактант' ? `Сурфактант: ${d}-е сутки после введения` : `${c.kind}: ${d}-е сутки`;
+}
+function planDue(p, today) {
+  const d = daysBetween(today, p.date);
+  return d === 0 ? 'сегодня' : d > 0 ? `через ${d} дн.` : `просрочено на ${-d} дн.`;
+}
+const planAlert = (p, today) => daysBetween(today, p.date) <= 0;
+
+// ---- Сводка отделения, как в утреннем списке ----
+const BUCKETS = [[0, 500, 'менее 500,0'], [500, 1000, '500–999,0'], [1000, 1500, '1000,0–1499,0'],
+  [1500, 2000, '1500,0–1999,0'], [2000, 2500, '2000,0–2499,0'], [2500, Infinity, '2500,0 и более']];
+
+function wardSummary(eps, weightOf) {
+  const live = eps.filter(e => !e.archived);
+  const gaW = (e) => { const m = String(e.ga || '').match(/^(\d{2})/); return m ? +m[1] : null; };
+  const cnt = (f) => live.filter(f).length;
+  return {
+    total: live.length,
+    buckets: BUCKETS.map(([lo, hi, label]) => [label, cnt(e => { const w = weightOf(e); return w != null && w >= lo && w < hi; })])
+      .filter(([label, n]) => n || label !== 'менее 500,0'),
+    noWeight: cnt(e => weightOf(e) == null),
+    term: cnt(e => gaW(e) != null && gaW(e) >= 37), preterm: cnt(e => gaW(e) != null && gaW(e) < 37), noGa: cnt(e => gaW(e) == null),
+    ivl: cnt(e => e.support === 'ИВЛ' || e.support === 'ВЧИВЛ'), cpap: cnt(e => NONINVASIVE.includes(e.support)), o2: cnt(e => e.support === 'O₂'),
+    transfer: cnt(e => e.from === 'Другой стационар'), home: cnt(e => e.from === 'Дом'),
+  };
+}
+
+function wardSummaryText(s, today, doctors) {
+  return [
+    `Список новорожденных в ОРИТН на ${ruDate(today)}г`,
+    `Переведено из других стационаров-${s.transfer}  Из дома-${s.home}  Доношенных-${s.term}  Недоношенных-${s.preterm}  ИВЛ-${s.ivl}  CPAP-${s.cpap}  O₂-${s.o2}`,
+    `Деж врачи: ${doctors || ''}`,
+    `Всего в ОРИТН: ${s.total}`,
+    ...s.buckets.map(([l, n]) => `${l}: ${n}`),
+    ...(s.noWeight ? [`масса не указана: ${s.noWeight}`] : []),
+    ...(s.noGa ? [`срок не указан: ${s.noGa}`] : []),
+  ].join('\n');
+}
+
+// ---- Дневник в формате отделения (утренний осмотр 08:00–11:00) ----
+const withAbxDays = (e, today) => ({ ...e, abx: e.abx.map(a => ({ ...a, day: abxDay(a, today) })) });
+const tv = (o, k) => String((o || {})[k] ?? '').trim();
+const BR = '\u2029'; // пустая строка-разделитель
+const dot = (x) => x.replace(/[.\s]+$/, '') + '.';
+
+function vitalsLine(e, sh) {
+  const p = [];
+  if (tv(sh, 't')) p.push(`Т-${tv(sh, 't')}`);
+  const rr = INVASIVE.includes(e.support) ? 'ИВЛ' : tv(sh, 'rr');
+  if (rr) p.push(`ЧД-${rr}`);
+  if (tv(sh, 'spo2')) p.push(`Sat ${tv(sh, 'spo2').replace(/%$/, '')}%`);
+  if (tv(sh, 'hr')) p.push(`ЧСС-${tv(sh, 'hr')}`);
+  if (tv(sh, 'bp')) p.push(`АД ${tv(sh, 'bp')} мм.рт.ст.`);
+  return p.length > (INVASIVE.includes(e.support) ? 1 : 0) ? p.join(' ') : '';
+}
+
+const PARAM = {
+  fio2: (x) => `FiO2 ${x}`, rate: (x) => `ЧД ${x} в мин`, ti: (x) => `Ti ${x} сек`, pip: (x) => `PIP ${x}`, peep: (x) => `PEEP ${x}`,
+  map: (x) => `MAP ${x} мбар`, amp: (x) => `амплитуда ${x}`, freq: (x) => `частота ${x} Гц`, flow: (x) => `Flow ${x} л/мин`,
+};
+function params(v, keys, over = {}) {
+  const ps = keys.filter(k => tv(v, k)).map(k => (over[k] || PARAM[k])(tv(v, k)));
+  return ps.length ? ' с параметрами: ' + ps.join('; ') : '';
+}
+function respSentence(e, v, ivlDay) {
+  const s = e.support, mode = tv(v, 'mode');
+  if (s === 'ИВЛ') return `продолжается ИВЛ${ivlDay ? ` (${ivlDay}-е сутки)` : ''}${mode ? ' в режиме ' + mode : ''}${params(v, ['fio2', 'rate', 'ti', 'pip', 'peep', 'map'])}`;
+  if (s === 'ВЧИВЛ') return `продолжается высокочастотная ИВЛ${ivlDay ? ` (${ivlDay}-е сутки)` : ''}${params(v, ['fio2', 'map', 'amp', 'freq'])}`;
+  if (s === 'CPAP' || s === 'nCPAP') return `продолжается респираторная поддержка методом ${s}${params(v, ['fio2', 'peep', 'flow'], { peep: (x) => `CPAP ${x} см H2O` })}`;
+  if (s === 'DuoPAP') return `продолжается респираторная поддержка методом DuoPAP (Biphasic)${params(v, ['fio2', 'pip', 'peep', 'map', 'flow', 'ti', 'rate'], { pip: (x) => `Phigh ${x}` })}`;
+  if (s === 'O₂') return `проводится дотация кислорода${params(v, ['flow', 'fio2'], { flow: (x) => `поток ${x} л/мин` })}`;
+  return 'дыхание самостоятельное';
+}
+
+function fullDiary(e, x) {
+  const t = x.today, dol = dayNow(e, t), p = pma(e.ga, dol), sh = x.sheet || {}, v = x.vent || {};
+  const ec = withAbxDays(e, t), counters = x.counters || [];
+  const ivl = counters.find(c => c.kind === 'ИВЛ'), ivlDay = ivl && INVASIVE.includes(e.support) ? daysBetween(ivl.since, t) + 1 : 0;
+  const devs = counters.filter(c => !['ИВЛ', 'Сурфактант'].includes(c.kind)).map(c => `${c.kind} (${daysBetween(c.since, t) + 1}-е сутки)`);
+
+  const st = diaryState(e), why = (e.stateWhy || '').trim().replace(/[.\s]+$/, '');
+  const body = [`Состояние ребенка ${st}${why ? ', за счет ' + why : ''}.`,
+    `Ребенок находится в условиях ${e.place || 'кувеза'}, ${respSentence(e, v, ivlDay)}.`];
+  if (e.nutrition) body.push(`На ${e.nutrition} питании.`);
+  if (tv(sh, 'feed')) body.push(`Получает энтеральное кормление по ${tv(sh, 'feed')} мл.`);
+
+  const labs = [...new Set([...planLabs(ec, x.sel)])];
+  const cont = ec.abx.filter(a => a.action === 'cont'), start = ec.abx.filter(a => a.action === 'new'), stop = ec.abx.filter(a => a.action === 'stop');
+  const sup = e.support && e.support !== '—' ? e.support + (tv(v, 'mode') ? ', режим ' + tv(v, 'mode') : '') : '';
+
+  const w = num(sh.weight), pw = num(x.prevSheet && x.prevSheet.weight), m = String(p).split('+');
+  const balance = [tv(sh, 'diuresis') && `V мочи = ${tv(sh, 'diuresis')} мл`, tv(sh, 'stool') && `Стул = ${tv(sh, 'stool')}`].filter(Boolean);
+
+  return [
+    x.me && `К курации приступил дежурный врач ОИТН: ${x.me}`,
+    `${ruDate(t)} г. -${dol}-`,
+    '08:00-11:00',
+    vitalsLine(e, sh),
+    body.join(' '),
+    e.exam && e.exam.trim(),
+    devs.length && `Функционирует: ${devs.join(', ')}.`,
+    e.events && dot(e.events),
+    e.results && dot(e.results),
+    BR,
+    'План обследования:',
+    'Мониторинг показателей гемодинамики (ЧСС, АД, Sat).',
+    ...labs.map(dot),
+    BR,
+    'План лечения:',
+    sup && `В респираторной терапии – ${sup}.`,
+    cont.length && `Продолжена АБ терапия: ${cont.map(a => `${a.name} (№${a.day})`).join(', ')}.`,
+    start.length && `Начата АБ терапия: ${start.map(a => `${a.name} (№1)`).join(', ')}.`,
+    stop.length && `Отменить: ${stop.map(a => a.name).join(', ')}.`,
+    x.extra && x.extra.trim() && dot(x.extra.trim().replace(/^./, c => c.toUpperCase())),
+    (balance.length || w || p) && BR,
+    balance.length && `Гидробаланс: ${balance.join('; ')}.`,
+    w && `Вес на утро – ${w} г${pw ? ` (${w - pw >= 0 ? '+' : ''}${w - pw} г)` : ''}.`,
+    p && `ПКВ ${m[0]} недель + ${m[1]} дней.`,
+    x.me && `Дежурный врач ОИТН: ${x.me}`,
+  ].filter(l => typeof l === 'string' && l).map(l => (l === BR ? '' : l)).join('\n');
+}
+
+// ---- Лист дежурного врача ----
+function dutyLines(e, ctx) {
+  const { today, days, tasks, notes } = ctx;
+  const dol = dayNow(e, today), p = pma(e.ga, dol);
+  const v = latest(days, e.id, today, 'vent');
+  const vl = v ? ventLine(e.support, v.value, null) : '';
+  const dev = (e.counters || []).map(c => counterText(c, today));
+  const abx = e.abx.filter(a => a.action !== 'stop').map(a => `${a.name} ${abxDay(a, today)}-е сут.`);
+  const open = tasks.filter(t => t.epId === e.id && isOpen(t));
+  const plans = (e.plans || []).filter(pl => planAlert(pl, today));
+  const n = notes[e.id];
+  return [
+    `Койка ${e.bed}${e.name ? ' · ' + e.name : ''} · ${e.diagnosis} · ${dol}-е сут.${p ? ', ПКВ ' + p : ''}`,
+    vl || (e.support && e.support !== '—' ? e.support : ''),
+    [dev.length ? 'Устройства: ' + dev.join(', ') : '', abx.length ? 'АБ: ' + abx.join(', ') : ''].filter(Boolean).join(' · '),
+    e.watch && e.watch.trim() ? '! Смотреть: ' + e.watch.trim() : '',
+    ...open.map(t => `• ${t.title} — ${STEPS[t.kind][t.step]}`),
+    ...plans.map(pl => `• ${pl.what} — ${planDue(pl, today)}`),
+    n && n.confirmed ? `Обход подтверждён в ${n.confirmed}` : 'Обход не подтверждён',
+  ].filter(Boolean);
+}
+function dutyText(eps, ctx) {
+  return eps.filter(e => !e.archived).sort((a, b) => a.bed - b.bed).map(e => dutyLines(e, ctx).join('\n')).join('\n\n');
+}
+
+// ---- Инфузия: только арифметика по введённым цифрам ----
+function infusion({ weightG, total, enteral, glucose }) {
+  const kg = weightG / 1000, t = num(total), en = num(enteral) || 0, g = num(glucose);
+  if (!kg || !t) return null;
+  const perDay = t * kg, ent = en * kg, iv = Math.max(0, perDay - ent), mlh = iv / 24;
+  const gir = g ? (g * 10 * mlh) / (60 * kg) : null; // мг/кг/мин: % глюкозы × 10 мг/мл × мл/ч / 60 / кг
+  return { perDay, ent, iv, mlh, gir };
+}
+
+// Синхронизация с сервером: состояние раскладывается на отдельные записи «ключ → значение»,
+// чтобы врач и медсестра правили разные записи и не затирали друг друга.
+// Удаление — запись со значением null (её видят все телефоны при следующем обновлении).
+
+function toKV(S) {
+  const kv = {};
+  for (const e of S.eps || []) kv['ep:' + e.id] = e;
+  for (const [id, n] of Object.entries(S.notes || {})) kv['note:' + id] = n;
+  for (const [id, byDate] of Object.entries(S.days || {})) {
+    for (const [date, rec] of Object.entries(byDate || {})) {
+      for (const part of ['sheet', 'vent']) if (rec && rec[part] && Object.keys(rec[part]).length) kv[`day:${id}:${date}:${part}`] = rec[part];
+    }
+  }
+  for (const t of S.tasks || []) kv['task:' + t.id] = t;
+  for (const [id, c] of Object.entries(S.calc || {})) kv['calc:' + id] = c;
+  if (S.ward) kv.ward = S.ward;
+  return JSON.parse(JSON.stringify(kv)); // копии: иначе правка живых данных незаметно меняет «уже отправленное»
+}
+
+const epNum = (id) => +String(id).replace(/\D/g, '') || 0;
+
+function fromKV(kv0) {
+  const kv = JSON.parse(JSON.stringify(kv0));
+  const out = { eps: [], notes: {}, days: {}, tasks: [], calc: {}, ward: { doctors: '' } };
+  for (const [key, v] of Object.entries(kv)) {
+    if (v == null) continue;
+    if (key === 'ward') { out.ward = v; continue; }
+    const i = key.indexOf(':'), kind = key.slice(0, i), rest = key.slice(i + 1);
+    if (kind === 'ep') out.eps.push(v);
+    else if (kind === 'note') out.notes[rest] = v;
+    else if (kind === 'task') out.tasks.push(v);
+    else if (kind === 'calc') out.calc[rest] = v;
+    else if (kind === 'day') {
+      const [id, date, part] = rest.split(':');
+      ((out.days[id] || (out.days[id] = {}))[date] || (out.days[id][date] = {}))[part] = v;
+    }
+  }
+  out.eps.sort((a, b) => epNum(a.id) - epNum(b.id));
+  out.tasks.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  return out;
+}
+
+// Что отправить на сервер: изменённые записи и исчезнувшие (как null).
+function diffKV(base, next) {
+  const up = [];
+  for (const [k, v] of Object.entries(next)) if (JSON.stringify(v) !== JSON.stringify(base[k])) up.push({ key: k, value: v });
+  for (const k of Object.keys(base)) if (!(k in next) && base[k] != null) up.push({ key: k, value: null });
+  return up;
+}
+
+// Принять записи с сервера. Ключи, которые этот телефон ещё не отправил, не трогаем: своё новее.
+function applyRemote(base, rows, pendingKeys) {
+  const next = { ...base };
+  let changed = false;
+  for (const r of rows) {
+    if (pendingKeys.has(r.key)) continue;
+    if (JSON.stringify(next[r.key]) === JSON.stringify(r.value)) continue;
+    if (r.value == null) delete next[r.key]; else next[r.key] = r.value;
+    changed = true;
+  }
+  return { kv: next, changed };
+}
+
+const maxStamp = (rows, cur) => rows.reduce((m, r) => (r.updated_at > m ? r.updated_at : m), cur || '');
+
+
+
+
+
+
+// Стартовый список отделения встраивается при сборке (build.mjs --seed); без него — демо на выдуманных детях.
+const SEED = globalThis.OBHOD_SEED || null;
+// Адрес общей базы встраивается при сборке (build.mjs --server); тогда данные берутся с сервера, а не из списка.
+const SERVER = globalThis.OBHOD_SERVER || null;
+const KEY = SERVER ? 'obhod-oritn-server-v1' : SEED ? 'obhod-oritn-ward-v1' : 'obhod-oritn-demo-v2';
+const halls = () => (S.ward && S.ward.halls) || (SEED && SEED.halls) || DEFAULT_HALLS; // в общей базе залы приходят с сервера
+const DIAGNOSES = ['Наблюдение', 'РДС', 'Сепсис', 'НЭК', 'Асфиксия', 'БЛД', 'Другое'];
+const SUPPORTS = ['—', 'ИВЛ', 'ВЧИВЛ', 'CPAP', 'nCPAP', 'DuoPAP', 'O₂'];
+const PLACES = [['кувеза', 'кувез'], ['ОРС', 'ОРС']];
+const NUTR = [['полном парентеральном', 'полное ПП'], ['частичном парентеральном', 'частичное ПП'], ['полном энтеральном', 'полное энтеральное']];
+const todayISO = () => new Date().toLocaleDateString('sv-SE');
+const STATUS = { 1: 'стабилен', 2: 'наблюдать', 3: 'тяжёлый' };
+const ROLES = { doctor: 'Врач', nurse: 'Медсестра', shift: 'Смена' };
+
+let S = load() || fresh();
+let armed = null; // двойное нажатие вместо confirm(): в песочнице артефакта диалоги заблокированы
+
+function fresh() {
+  const eps = SERVER ? [] : SEED ? seedEpisodes(SEED) : structuredClone(DEMO_EPISODES);
+  const first = SERVER ? 1 : SEED ? Math.min(...eps.map(e => e.bed)) : 3;
+  return { eps, notes: {}, days: {}, calc: {}, ward: { doctors: '' }, tasks: [], selBed: first, open: {}, role: 'doctor' };
+}
+function load() {
+  try {
+    const s = JSON.parse(localStorage.getItem(KEY));
+    if (!s || !Array.isArray(s.eps) || typeof s.notes !== 'object' || !Array.isArray(s.tasks)) return null;
+    const st = { ...fresh(), ...s };
+    if (s.sheets && !s.days) { // старая версия: один лист на ребёнка → лист за сегодня
+      st.days = {};
+      for (const [id, sh] of Object.entries(s.sheets)) st.days[id] = { [todayISO()]: { sheet: sh } };
+    }
+    delete st.sheets;
+    if (SEED) st.eps = fillFromSeed(st.eps, seedEpisodes(SEED)); // новые поля стартового списка подтягиваются без сброса
+    return st;
+  } catch { return null; }
+}
+function save() {
+  try { localStorage.setItem(KEY, JSON.stringify(S)); } catch { /* хранилище недоступно — работаем в памяти */ }
+  if (SERVER) schedulePush();
+}
+function note(id) { return S.notes[id] || (S.notes[id] = { sel: [], extra: '', confirmed: null }); }
+const dayOf = (id, date) => (S.days[id] && S.days[id][date]) || {};
+function rec(id) { const d = S.days[id] || (S.days[id] = {}), t = todayISO(); return d[t] || (d[t] = {}); }
+function sheet(id) { const r = rec(id); return r.sheet || (r.sheet = {}); }
+function prevOf(id) { const d = prevDate(S.days, id, todayISO()); return d ? { date: d, ...S.days[id][d] } : null; }
+const epIdx = (id) => S.eps.findIndex(e => e.id === id);
+const fmt = (n, k = 1) => n.toFixed(k).replace('.', ',');
+async function copyText(text, msgSel) {
+  try { await navigator.clipboard.writeText(text); $(msgSel).textContent = 'Скопировано'; }
+  catch { $(msgSel).textContent = 'Копирование недоступно — выделите текст вручную'; }
+}
+function changed(id) { note(id).confirmed = null; save(); render(); }
+
+const $ = (sel) => document.querySelector(sel);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const chip = (t, on, act) => `<button class="chip${on ? ' on' : ''}" data-act="${act}" data-v="${esc(t)}">${esc(t)}</button>`;
+const openTasks = (id) => S.tasks.filter(x => x.epId === id && isOpen(x));
+const now = () => new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+
+function stateText(cur) {
+  const ns = nurseSummary(dayOf(cur.id, todayISO()).sheet);
+  return ns ? { text: ns, src: 'из листа медсестры' } : { text: cur.vitals, src: 'вчерашняя запись' };
+}
+function diaryText(cur) {
+  const n = note(cur.id), t = todayISO(), pv = prevOf(cur.id), e = S.eps[epIdx(cur.id)] || cur;
+  return fullDiary(e, { today: t, sheet: dayOf(cur.id, t).sheet, vent: dayOf(cur.id, t).vent, prevVent: pv && pv.vent,
+    prevSheet: pv && pv.sheet, counters: e.counters, sel: new Set(n.sel), extra: n.extra, me: S.me || '' });
+}
+function calcText(cur) {
+  const c = S.calc[cur.id] || {}, w = curWeight(cur, S.days, todayISO());
+  const r = w && infusion({ weightG: w.g, total: c.total, enteral: c.enteral, glucose: c.glucose });
+  if (!r) return 'Введите общий объём';
+  return `Всего ${fmt(r.perDay)} мл/сут · энтерально ${fmt(r.ent)} мл/сут · инфузия ${fmt(r.iv)} мл/сут = ${fmt(r.mlh, 2)} мл/ч`
+    + (r.gir != null ? ` · скорость поступления глюкозы ${fmt(r.gir)} мг/кг/мин` : '');
+}
+
+// ---------- шапка, сводка, табло ----------
+function renderTop() {
+  document.querySelectorAll('button[data-role]').forEach(b => b.setAttribute('aria-pressed', b.dataset.role === S.role));
+  const live = Object.values(bedMap(S.eps));
+  const open = S.tasks.filter(x => isOpen(x) && live.some(e => e.id === x.epId)).length;
+  const conf = live.filter(e => S.notes[e.id] && S.notes[e.id].confirmed).length;
+  $('#stats').innerHTML = [
+    ['Занято', `${live.length}<small>/${halls().flat().length}</small>`], ['Тяжёлых', live.filter(e => e.status === 3).length],
+    ['Задач открыто', open], ['Обход', `${conf}<small>/${live.length}</small>`],
+  ].map(([l, v]) => `<div class="stat"><span>${l}</span><b>${v}</b></div>`).join('');
+}
+
+function renderBoard() {
+  const m = bedMap(S.eps);
+  let h = '';
+  halls().forEach((beds, z) => {
+    const occ = beds.filter(b => m[b]).length;
+    h += `<div class="hall"><p class="hall-t">Зал ${z + 1} <span>${occ}/${beds.length}</span></p><div class="row">`;
+    for (const b of beds) {
+      const e = m[b], sel = b === S.selBed ? ' sel' : '';
+      if (!e) { h += `<button class="bed free${sel}" data-bed="${b}"><b>${b}</b><span>свободна</span></button>`; continue; }
+      const ot = openTasks(e.id).length, done = S.notes[e.id] && S.notes[e.id].confirmed;
+      h += `<button class="bed s${e.status}${sel}" data-bed="${b}" aria-label="Койка ${b}, ${esc(e.diagnosis)}">
+        <b>${b}</b>${e.name ? `<span class="nm">${esc(shortName(e.name))}</span>` : ''}<span>${esc(e.diagnosis === 'Наблюдение' ? 'набл.' : e.diagnosis === 'Асфиксия' ? 'Асфикс.' : e.diagnosis)}</span>${e.support && e.support !== '—' ? `<span class="sup">${esc(e.support)}</span>` : ''}
+        <i class="marks">${e.abx.some(a => a.action !== 'stop') ? '<em>АБ</em>' : ''}${ot ? `<em class="t">${ot}</em>` : ''}${(e.plans || []).some(p => planAlert(p, todayISO())) ? '<em class="due">!</em>' : ''}${done ? '<em class="ok">✓</em>' : ''}</i></button>`;
+    }
+    h += '</div></div>';
+  });
+  $('#board').innerHTML = h;
+}
+
+// ---------- карточка ----------
+function shortName(n) { // на плитке: «Иванова 2» → «Иван. 2»
+  const m = String(n).match(/^(\S+)(?:\s+(.*))?$/), w = m[1], rest = m[2] ? ' ' + m[2] : '';
+  const k = rest ? 4 : 5;
+  return (w.length > k + 1 ? w.slice(0, k) + '.' : w) + rest;
+}
+function meta(e) {
+  const t = todayISO(), dol = dayNow(e, t), p = pma(e.ga, dol), cw = curWeight(e, S.days, t);
+  const w = !cw ? '' : cw.birth ? ` · при рождении ${cw.g} г`
+    : ` · ${cw.g} г${e.birthWeight && e.birthWeight !== cw.g ? ` (при рождении ${e.birthWeight} г)` : ''}`;
+  return `${dol}-е сутки жизни${e.ga ? ' · срок ' + esc(e.ga) + ' нед' : ''}${p && dol > 1 ? ' · ПКВ ' + p : ''}${w}`;
+}
+function head(cur) {
+  return `<div class="cardhead s${cur.status}"><div class="num">${cur.bed}</div>
+    <div class="who">${cur.name ? `<p class="nmh">${esc(cur.name)}</p>` : ''}<h2>${esc(cur.diagnosis)}${cur.support && cur.support !== '—' ? ' · ' + esc(cur.support) : ''} · ${esc(cur.id)}</h2>
+    <p>${meta(cur)} · зал ${hallOf(cur.bed, halls())}</p>
+    ${cur.dxFull ? `<p class="dx">${esc(cur.dxFull)}</p>` : ''}${cur.hist ? `<p class="dx">Анамнез: ${esc(cur.hist)}</p>` : ''}</div>
+    ${S.role === 'doctor' ? '<button id="tr" class="ghost">Перевести</button>' : ''}</div>`;
+}
+
+const isOpenSec = (key, dflt) => (key in S.open ? S.open[key] : dflt) ? ' open' : '';
+function section(title, protoItems, groups, sel) {
+  const rest = groups.map(g => `${g.group ? `<p class="lbl">${esc(g.group)}</p>` : ''}<div class="chips">${g.items.map(t => chip(t, sel.has(t), 'sel')).join('')}</div>`).join('');
+  return `<div class="blk"><p class="h">${title}</p>
+    ${protoItems.length ? `<p class="lbl">По протоколу</p><div class="chips">${protoItems.map(t => chip(t, sel.has(t), 'sel')).join('')}</div>` : ''}
+    <details data-key="${title}"${isOpenSec(title, !protoItems.length)}><summary>Все</summary>${rest}</details></div>`;
+}
+
+function renderDoctor(cur) {
+  const n = note(cur.id), sel = new Set(n.sel), sug = suggested(cur.diagnosis), proto = PROTOCOL_SETS[cur.diagnosis];
+  const st = stateText(cur);
+  const abxRows = cur.abx.map(a => `<div class="abx"><span>${esc(a.name)} <small>${a.action === 'new' ? 'старт' : abxDay(a, todayISO()) + '-е сутки'}</small></span>
+      <span class="seg"><button class="chip${a.action !== 'stop' ? ' on' : ''}" data-act="cont" data-v="${esc(a.name)}">Продолжить</button><button class="chip${a.action === 'stop' ? ' stop' : ''}" data-act="stop" data-v="${esc(a.name)}">Отменить</button></span></div>`).join('')
+    || '<p class="muted">Антибиотики не назначены</p>';
+  const notOn = ABX.filter(a => !cur.abx.some(x => x.name === a));
+  const abxProto = sug.abx.filter(a => notOn.includes(a));
+  const tasks = S.tasks.filter(x => x.epId === cur.id);
+  return `${head(cur)}
+    ${proto ? `<p class="proto">По протоколу: ${esc(proto.protocol)}</p>` : ''}
+    ${ventBlock(cur)}
+    <div class="blk"><p class="h">Что было за сутки <span class="src">${st.src}</span></p><p>${esc(st.text)}${cur.events ? '. ' + esc(cur.events) : ''}</p>
+      ${prevLine(cur)}
+      <div class="chips">${[1, 2, 3].map(s => `<button class="chip st${s}${cur.status === s ? ' on' : ''}" data-act="status" data-v="${s}">${STATUS[s]}</button>`).join('')}</div></div>
+    <div class="blk"><p class="h">Сделано и результаты</p><p>${esc(cur.results || '—')}</p>
+      ${tasks.length ? `<ul class="tl">${tasks.map(x => `<li class="k${x.step}">${esc(x.title)} <small>${STEPS[x.kind][x.step]}</small></li>`).join('')}</ul>` : ''}</div>
+    <div class="blk"><p class="h">Антибиотики</p>${abxRows}
+      ${abxProto.length ? `<p class="lbl">Начать по протоколу</p><div class="chips">${abxProto.map(a => chip(a, false, 'start')).join('')}</div>` : ''}
+      <details data-key="abx"${isOpenSec('abx', false)}><summary>Начать другой</summary><div class="chips">${notOn.map(a => chip(a, false, 'start')).join('')}</div></details></div>
+    ${section('Анализы', sug.labs, LABS, sel)}
+    ${section('Инструментальные', sug.instr, [{ group: '', items: INSTR }], sel)}
+    ${devBlock(cur)}
+    ${planBlock(cur)}
+    <div class="blk"><p class="h">Другое решение</p><input id="extra" placeholder="Экстубация, трансфузия эр. массы" value="${esc(n.extra)}"></div>
+    <div class="blk"><p class="h">Дежурному</p><input id="watch" placeholder="На что смотреть ночью" value="${esc(cur.watch || '')}"></div>
+    ${calcBlock(cur)}
+    <div class="blk diary"><p class="h">Дневник <span class="src">черновик, проверьте</span></p>
+      <label>Тяжесть состояния за счёт<textarea data-ep="stateWhy" rows="2" placeholder="респираторных нарушений с ДН III степени, ...">${esc(cur.stateWhy || '')}</textarea></label>
+      <p class="lbl">Условия</p><div class="chips">${PLACES.map(([v, l]) => `<button class="chip${(cur.place || 'кувеза') === v ? ' on' : ''}" data-act="place" data-v="${v}">${l}</button>`).join('')}</div>
+      <p class="lbl">Питание</p><div class="chips">${NUTR.map(([v, l]) => `<button class="chip${cur.nutrition === v ? ' on' : ''}" data-act="nutr" data-v="${v}">${l}</button>`).join('')}</div>
+      <label>Осмотр — переносится на следующий день<textarea data-ep="exam" rows="4" placeholder="Кожные покровы ... Аускультативно ... Живот ... Неврологический статус ...">${esc(cur.exam || '')}</textarea></label>
+      <label>Врач<input id="me" value="${esc(S.me || '')}" placeholder="Фамилия И.О."></label>
+      <p id="dtext" class="pre">${esc(diaryText(cur))}</p>
+      <p id="dstate" class="${n.confirmed ? 'ok' : 'warn'}">${n.confirmed ? 'Подтверждено в ' + n.confirmed + ' · задачи переданы медсестре' : 'Не подтверждено — медсестра задач не увидит'}</p>
+      <div class="btns"><button class="primary" id="conf">Подтвердить</button><button class="ghost" id="dcopy">Копировать</button></div>
+      <p id="dmsg" class="muted"></p></div>`;
+}
+
+function ventBlock(cur) {
+  const t = todayISO(), v = dayOf(cur.id, t).vent || {}, pv = (prevOf(cur.id) || {}).vent || {}, pd = prevDate(S.days, cur.id, t);
+  const f = VENT_FIELDS[cur.support] || [], sup = cur.support || '—';
+  return `<div class="blk"><p class="h">Дыхание ${pd && Object.values(pv).some(Boolean) ? `<span class="src">серым — ${ruDate(pd).slice(0, 5)}</span>` : ''}</p>
+    <div class="chips">${SUPPORTS.map(s => `<button class="chip${sup === s ? ' on' : ''}" data-act="sup" data-v="${esc(s)}">${s === '—' ? 'без поддержки' : esc(s)}</button>`).join('')}</div>
+    ${f.length ? `<div class="sheet">${f.map(([k, l, u]) => `<label>${l}${u ? ',' + u : ''}<input data-vent="${k}" value="${esc(v[k] || '')}" placeholder="${esc(pv[k] || '')}"${k === 'mode' ? '' : ' inputmode="decimal"'}></label>`).join('')}</div>` : ''}
+    <p id="vline" class="muted">${esc(ventLine(sup, v, pv) || (f.length ? 'Параметры за сегодня не внесены' : ''))}</p></div>`;
+}
+function prevLine(cur) {
+  const pv = prevOf(cur.id), ns = pv && nurseSummary(pv.sheet);
+  return ns ? `<p class="muted">Накануне (${ruDate(pv.date).slice(0, 5)}): ${esc(ns)}</p>` : '';
+}
+function devBlock(cur) {
+  const t = todayISO(), list = cur.counters || [];
+  return `<div class="blk"><p class="h">Устройства и счётчики</p>
+    ${list.length ? list.map((c, i) => `<div class="row2"><span>${esc(counterText(c, t))}</span><button class="x" data-act="cdel" data-v="${i}" aria-label="Убрать">✕</button></div>`).join('') : '<p class="muted">Нет</p>'}
+    <details data-key="dev"${isOpenSec('dev', false)}><summary>Добавить</summary><div class="add">
+      <select id="c-kind">${COUNTER_KINDS.map(k => `<option>${esc(k)}</option>`).join('')}</select>
+      <input id="c-since" type="date" value="${t}" max="${t}" aria-label="С какого числа"><button id="c-add" class="ghost">Добавить</button></div></details></div>`;
+}
+function planBlock(cur) {
+  const t = todayISO(), list = (cur.plans || []).map((p, i) => ({ ...p, i })).sort((a, b) => a.date.localeCompare(b.date));
+  return `<div class="blk"><p class="h">Плановое</p>
+    ${list.length ? list.map(p => `<div class="row2${planAlert(p, t) ? ' due' : ''}"><span>${esc(p.what)} — ${planDue(p, t)}</span><button class="x" data-act="pdel" data-v="${p.i}" aria-label="Убрать">✕</button></div>`).join('') : '<p class="muted">Ничего не запланировано</p>'}
+    <details data-key="plan"${isOpenSec('plan', false)}><summary>Добавить</summary><div class="add">
+      <input id="p-what" list="instr-list" placeholder="НСГ, ЭхоКГ, осмотр окулиста"><datalist id="instr-list">${INSTR.map(x => `<option value="${esc(x)}">`).join('')}</datalist>
+      <input id="p-date" type="date" value="${t}" aria-label="Дата"><button id="p-add" class="ghost">Добавить</button></div><p id="p-err" class="err"></p></details></div>`;
+}
+function calcBlock(cur) {
+  const c = S.calc[cur.id] || {}, w = curWeight(cur, S.days, todayISO());
+  const f = [['total', 'Общий объём, мл/кг/сут'], ['enteral', 'Энтерально, мл/кг/сут'], ['glucose', 'Глюкоза, %']];
+  return `<div class="blk"><details data-key="calc"${isOpenSec('calc', false)}><summary>Расчёт инфузии</summary>
+    <div class="sheet">${f.map(([k, l]) => `<label>${l}<input data-calc="${k}" inputmode="decimal" value="${esc(c[k] || '')}"></label>`).join('')}</div>
+    <p id="calc-out"><b>${esc(calcText(cur))}</b></p>
+    <p class="muted">Только арифметика по введённым цифрам и массе ${w ? w.g + ' г' : '— масса не указана'}. Глюкоза считается для всего объёма инфузии. Состав ПП — по вашему калькулятору.</p></details></div>`;
+}
+
+function renderNurse(cur) {
+  const sh = dayOf(cur.id, todayISO()).sheet || {}, ps = (prevOf(cur.id) || {}).sheet || {}, tasks = S.tasks.filter(x => x.epId === cur.id);
+  const n = S.notes[cur.id];
+  return `${head(cur)}
+    <div class="blk"><p class="h">Задачи от врача ${n && n.confirmed ? `<span class="src">обход ${n.confirmed}</span>` : ''}</p>
+      ${tasks.length ? tasks.map(x => {
+        const next = STEPS[x.kind][x.step + 1];
+        return `<div class="task k${x.step}"><div><b>${esc(x.title)}</b><small>${STEPS[x.kind][x.step]}</small></div>
+          ${next ? `<button class="chip on" data-adv="${esc(x.id)}">${esc(next)}</button>` : '<span class="done">готово</span>'}</div>`;
+      }).join('') : '<p class="muted">Врач ещё не подтвердил обход по этому ребёнку.</p>'}</div>
+    <div class="blk"><p class="h">Мой лист за сутки <span class="src">врач видит это в карточке</span></p>
+      <div class="sheet">${SHEET_FIELDS.map(([k, label, unit]) => `<label>${label}${unit ? ',' + unit.replace(/^ /, ' ') : ''}
+        <input data-sheet="${k}" value="${esc(sh[k] || '')}" placeholder="${esc(ps[k] || '')}" ${['weight', 'hr', 'rr', 'spo2', 'diuresis', 'feed', 'apnea'].includes(k) ? 'inputmode="decimal"' : ''}></label>`).join('')}</div>
+      <p id="saved" class="muted">${nurseSummary(sh) ? 'Сохранено на этом устройстве' : 'Заполните то, что обычно пишете в свой лист. Серым — вчерашнее.'}</p></div>`;
+}
+
+function renderShift() {
+  const t = todayISO(), live = Object.values(bedMap(S.eps)).sort((a, b) => a.bed - b.bed);
+  const ctx = { today: t, days: S.days, tasks: S.tasks, notes: S.notes };
+  return `<div class="cardhead plain"><div class="who"><h2>Смена</h2><p>Сводка отделения и лист дежурного врача</p></div></div>
+    <div class="blk"><p class="h">Сводка отделения</p>
+      <label>Деж. врачи <input id="docs" value="${esc(S.ward.doctors)}" placeholder="Фамилии И.О."></label>
+      <pre id="stext">${esc(summaryText())}</pre><button id="scopy" class="ghost">Копировать</button> <span id="smsg" class="muted"></span></div>
+    ${live.map(e => {
+      const L = dutyLines(e, ctx);
+      return `<div class="blk shift s${e.status}"><p class="h"><button class="link" data-bed="${e.bed}">${esc(L[0])}</button></p>
+        ${L.slice(1).map(l => `<p class="${l.startsWith('!') ? 'watch' : l.startsWith('•') ? 'ti' : 'muted'}">${esc(l)}</p>`).join('')}</div>`;
+    }).join('')}
+    <div class="blk"><p class="h">Лист дежурного текстом</p><pre id="htext">${esc(dutyText(S.eps, ctx))}</pre>
+      <button id="copy" class="ghost">Копировать</button> <span id="cmsg" class="muted"></span></div>`;
+}
+function summaryText() {
+  const t = todayISO();
+  return wardSummaryText(wardSummary(S.eps, e => { const w = curWeight(e, S.days, t); return w ? w.g : null; }), t, S.ward.doctors);
+}
+
+function renderAdmit(bed) {
+  return `<div class="cardhead plain"><div class="num">${bed}</div><div class="who"><h2>Койка свободна</h2><p>Поступление открывает новый эпизод</p></div></div>
+    <div class="blk">
+    <label>Фамилия <input id="ad-name" placeholder="необязательно"></label>
+    <label>Диагноз <select id="ad-dx">${DIAGNOSES.map(d => `<option>${d}</option>`).join('')}</select></label>
+    <label>Откуда <select id="ad-from">${['Наш роддом', 'Другой стационар', 'Дом'].map(d => `<option>${d}</option>`).join('')}</select></label>
+    <label>Поддержка <select id="ad-sup">${SUPPORTS.map(d => `<option>${d}</option>`).join('')}</select></label>
+    <label>Срок гестации, нед <input id="ad-ga" placeholder="26+1"></label>
+    <label>Сутки жизни <input id="ad-day" type="number" min="1" max="150" step="1" value="1"></label>
+    <label>Масса, г <input id="ad-w" type="number" min="300" max="6000" step="1" value="2500"></label>
+    <p id="ad-err" class="err"></p>
+    <button class="primary" id="ad-go">Поступление</button></div>`;
+}
+
+// ---------- обработчики ----------
+function bindCard(cur) {
+  const card = $('#card');
+  card.querySelectorAll('details[data-key]').forEach(d => d.ontoggle = () => { S.open[d.dataset.key] = d.open; save(); });
+  const tr = $('#tr');
+  if (tr) tr.onclick = () => {
+    if (armed !== 'tr' + cur.id) { armed = 'tr' + cur.id; tr.textContent = 'Точно перевести?'; tr.classList.add('arm'); return; }
+    armed = null; S.eps = transfer(S.eps, cur.id); save(); render();
+  };
+  if (S.role === 'doctor') {
+    const n = note(cur.id);
+    card.querySelectorAll('[data-act]').forEach(b => b.onclick = () => {
+      const v = b.dataset.v, act = b.dataset.act, i = epIdx(cur.id), e = S.eps[i];
+      if (act === 'sup') { S.eps[i] = { ...e, support: v }; save(); render(); return; }
+      if (act === 'place') { S.eps[i] = { ...e, place: v }; save(); render(); return; }
+      if (act === 'nutr') { S.eps[i] = { ...e, nutrition: e.nutrition === v ? '' : v }; save(); render(); return; }
+      if (act === 'cdel') { S.eps[i] = { ...e, counters: (e.counters || []).filter((_, k) => k !== +v) }; save(); render(); return; }
+      if (act === 'pdel') { S.eps[i] = { ...e, plans: (e.plans || []).filter((_, k) => k !== +v) }; save(); render(); return; }
+      if (act === 'sel') n.sel = [...toggle(new Set(n.sel), v)];
+      else if (act === 'status') S.eps[i] = { ...e, status: +v };
+      else {
+        S.eps[i] = abxAction(e, v, act);
+        if (act === 'start') S.eps[i].abx = S.eps[i].abx.map(a => (a.name === v && a.action === 'new' && !a.since ? { ...a, since: todayISO() } : a));
+      }
+      changed(cur.id);
+    });
+    const live = () => { $('#dtext').textContent = diaryText(cur); };
+    card.querySelectorAll('[data-vent]').forEach(inp => inp.oninput = () => {
+      const r = rec(cur.id); (r.vent || (r.vent = {}))[inp.dataset.vent] = inp.value; save();
+      const e = S.eps[epIdx(cur.id)];
+      $('#vline').textContent = ventLine(e.support, r.vent, (prevOf(cur.id) || {}).vent) || 'Параметры за сегодня не внесены';
+      live();
+    });
+    card.querySelectorAll('[data-calc]').forEach(inp => inp.oninput = () => {
+      (S.calc[cur.id] || (S.calc[cur.id] = {}))[inp.dataset.calc] = inp.value; save();
+      $('#calc-out').innerHTML = '<b>' + esc(calcText(cur)) + '</b>';
+    });
+    $('#watch').oninput = (ev) => { const i = epIdx(cur.id); S.eps[i] = { ...S.eps[i], watch: ev.target.value }; save(); };
+    $('#c-add').onclick = () => {
+      const i = epIdx(cur.id), since = $('#c-since').value || todayISO();
+      S.eps[i] = { ...S.eps[i], counters: [...(S.eps[i].counters || []), { kind: $('#c-kind').value, since }] }; save(); render();
+    };
+    $('#p-add').onclick = () => {
+      const what = $('#p-what').value.trim(), date = $('#p-date').value;
+      if (!what || !date) { $('#p-err').textContent = 'Укажите, что и когда'; return; }
+      const i = epIdx(cur.id);
+      S.eps[i] = { ...S.eps[i], plans: [...(S.eps[i].plans || []), { what, date }] }; save(); render();
+    };
+    $('#dcopy').onclick = () => copyText($('#dtext').textContent, '#dmsg');
+    card.querySelectorAll('textarea[data-ep]').forEach(ta => ta.oninput = () => {
+      const i = epIdx(cur.id); S.eps[i] = { ...S.eps[i], [ta.dataset.ep]: ta.value }; save(); live();
+    });
+    $('#me').oninput = (ev) => { S.me = ev.target.value; save(); live(); };
+    $('#extra').oninput = (e) => { // без перерисовки, иначе теряется следующее нажатие
+      n.extra = e.target.value; n.confirmed = null; save();
+      live();
+      $('#dstate').className = 'warn'; $('#dstate').textContent = 'Не подтверждено — медсестра задач не увидит';
+    };
+    $('#conf').onclick = () => {
+      const fresh = S.eps.find(e => e.id === cur.id);
+      n.confirmed = now();
+      S.tasks = mergeTasks(S.tasks, cur.id, makeTasks(fresh, new Set(n.sel), n.extra));
+      save(); render();
+    };
+  } else if (S.role === 'nurse') {
+    card.querySelectorAll('[data-adv]').forEach(b => b.onclick = () => { S.tasks = advance(S.tasks, b.dataset.adv); save(); render(); });
+    card.querySelectorAll('[data-sheet]').forEach(inp => inp.oninput = () => {
+      sheet(cur.id)[inp.dataset.sheet] = inp.value; save();
+      $('#saved').textContent = 'Сохранено на этом устройстве';
+    });
+  }
+}
+
+function bindAdmit(bed) {
+  $('#ad-go').onclick = () => {
+    const day = +$('#ad-day').value, w = +$('#ad-w').value;
+    const ga = $('#ad-ga').value.trim();
+    if (!Number.isInteger(day) || day < 1 || day > 150 || !Number.isInteger(w) || w < 300 || w > 6000) {
+      $('#ad-err').textContent = 'Сутки — целое 1–150, масса — целое 300–6000 г';
+      return;
+    }
+    if (ga && !/^\d{2}(\+\d)?$/.test(ga)) { $('#ad-err').textContent = 'Срок — как 26 или 26+1'; return; }
+    S.eps = admit(S.eps, bed, { name: $('#ad-name').value.trim(), diagnosis: $('#ad-dx').value, support: $('#ad-sup').value, from: $('#ad-from').value, counters: [], plans: [], watch: '', ga, dayOfLife: day, weight: w, asOf: todayISO(),
+      vitals: 'показатели за сутки ещё не внесены', events: '', results: '' });
+    save(); render();
+  };
+}
+
+function renderPrint() {
+  const eps = Object.values(bedMap(S.eps)).sort((a, b) => a.bed - b.bed);
+  $('#print').innerHTML = eps.map(e => {
+    const sug = suggested(e.diagnosis), items = [...sug.labs, ...sug.instr], st = stateText(e);
+    return `<section class="page"><h2>Лист обхода · Койка ${e.bed}${e.name ? ' · ' + esc(e.name) : ''} · ${esc(e.id)}</h2>
+      <p>${esc(e.dxFull || e.diagnosis)}${e.support && e.support !== '—' ? ' · ' + esc(e.support) : ''} · ${meta(e)}</p>
+      <p><b>Было за сутки:</b> ${esc(st.text)}${e.events ? '. ' + esc(e.events) : ''}</p>
+      <p><b>Результаты:</b> ${esc(e.results || '—')}</p>
+      ${(() => { const v = latest(S.days, e.id, todayISO(), 'vent'), vl = v && ventLine(e.support, v.value, null); return vl ? `<p><b>Дыхание:</b> ${esc(vl)}</p>` : ''; })()}
+      ${(e.counters || []).length ? `<p><b>Устройства:</b> ${e.counters.map(c => esc(counterText(c, todayISO()))).join(', ')}</p>` : ''}
+      <p><b>Антибиотики:</b> ${e.abx.map(a => `${esc(a.name)} (${abxDay(a, todayISO())}-е сут.) □ продолжить □ отменить`).join('; ') || 'нет'}</p>
+      ${items.length ? `<p><b>По протоколу:</b> ${items.map(t => '□ ' + esc(t)).join('  ')}</p>` : ''}
+      <p><b>Решения обхода:</b></p>${'<div class="line"></div>'.repeat(6)}</section>`;
+  }).join('');
+}
+
+function render() {
+  if (armed && armed !== 'reset') armed = null;
+  document.body.dataset.role = S.role;
+  renderTop(); renderBoard();
+  const card = $('#card');
+  if (S.role === 'shift') { card.innerHTML = renderShift(); bindShift(); }
+  else {
+    const cur = bedMap(S.eps)[S.selBed];
+    if (!cur) { card.innerHTML = S.role === 'doctor' ? renderAdmit(S.selBed) : `<div class="cardhead plain"><div class="num">${S.selBed}</div><div class="who"><h2>Койка свободна</h2><p>Поступление оформляет врач</p></div></div>`; if (S.role === 'doctor') bindAdmit(S.selBed); }
+    else { card.innerHTML = S.role === 'doctor' ? renderDoctor(cur) : renderNurse(cur); bindCard(cur); }
+  }
+  renderPrint();
+}
+
+function bindShift() {
+  $('#copy').onclick = () => copyText($('#htext').textContent, '#cmsg');
+  $('#scopy').onclick = () => copyText($('#stext').textContent, '#smsg');
+  $('#docs').oninput = (ev) => { S.ward.doctors = ev.target.value; save(); $('#stext').textContent = summaryText(); };
+}
+
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-bed]');
+  if (b) {
+    S.selBed = +b.dataset.bed;
+    if (S.role === 'shift') S.role = 'doctor';
+    save(); render();
+    if (window.innerWidth < 900) $('#card').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    return;
+  }
+  const r = e.target.closest('button[data-role]');
+  if (r) { S.role = r.dataset.role; save(); render(); }
+});
+$('#printBtn').onclick = () => {
+  const on = document.body.classList.toggle('preview');
+  $('#printBtn').textContent = on ? 'Назад' : 'Лист обхода';
+  if (on) { renderPrint(); window.scrollTo(0, 0); try { window.print(); } catch { /* печать недоступна в песочнице — лист виден на экране */ } }
+};
+$('#resetBtn').onclick = () => {
+  const label = SERVER ? 'Выйти' : 'Сброс';
+  if (armed !== 'reset') { armed = 'reset'; $('#resetBtn').textContent = SERVER ? 'Точно выйти?' : 'Точно сбросить?'; return; }
+  armed = null; $('#resetBtn').textContent = label;
+  if (SERVER) { logout(); return; } // выход не трогает общую базу
+  S = fresh(); save(); render();
+};
+if (SEED) {
+  document.title = 'Обход ОРИТН · ' + SEED.title;
+  $('.brand h1').textContent = 'Обход ОРИТН';
+  $('.demo').textContent = `${SEED.title}. Данные хранятся только в этом браузере, никуда не отправляются; «Сброс» возвращает стартовый список.`;
+}
+// ---------- общая база ----------
+let SV = null, pushTimer = null, busy = false, deferred = false;
+const editing = () => { const a = document.activeElement; return a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName); };
+function requestRender() { if (editing()) deferred = true; else render(); }
+document.addEventListener('focusout', () => setTimeout(() => { if (deferred && !editing()) { deferred = false; render(); } }, 0));
+
+function svSave() { try { localStorage.setItem(KEY + '-sync', JSON.stringify(SV)); } catch { /* нет хранилища */ } }
+function svLoad() { try { return JSON.parse(localStorage.getItem(KEY + '-sync')); } catch { return null; } }
+function setStatus(text, cls) { const b = $('#sync'); b.hidden = false; b.textContent = text; b.className = 'pill ' + (cls || ''); }
+
+async function api(path, opt = {}, retry = true) {
+  const s = SV && SV.session;
+  const r = await fetch(SERVER.url + path, { ...opt, headers: { apikey: SERVER.key, 'Content-Type': 'application/json',
+    ...(s ? { Authorization: 'Bearer ' + s.access_token } : {}), ...(opt.headers || {}) } });
+  if (r.status === 401 && retry && s && s.refresh_token && await refresh()) return api(path, opt, false);
+  return r;
+}
+async function refresh() {
+  const r = await fetch(SERVER.url + '/auth/v1/token?grant_type=refresh_token', { method: 'POST',
+    headers: { apikey: SERVER.key, 'Content-Type': 'application/json' }, body: JSON.stringify({ refresh_token: SV.session.refresh_token }) });
+  if (!r.ok) { SV.session = null; svSave(); showAuth('Сессия закончилась, войдите снова'); return false; }
+  SV.session = await r.json(); svSave(); return true;
+}
+function schedulePush() { clearTimeout(pushTimer); pushTimer = setTimeout(syncNow, 700); }
+
+async function syncNow() {
+  if (!SV || !SV.session || busy) return;
+  busy = true;
+  try {
+    const up = diffKV(SV.base, toKV(S));
+    if (up.length) {
+      const r = await api('/rest/v1/obhod_kv', { method: 'POST', headers: { Prefer: 'resolution=merge-duplicates,return=minimal' }, body: JSON.stringify(up) });
+      if (!r.ok) throw new Error(r.status === 401 || r.status === 403 ? 'access' : 'push ' + r.status);
+      for (const u of up) { if (u.value == null) delete SV.base[u.key]; else SV.base[u.key] = u.value; }
+      svSave();
+    }
+    const from = SV.since ? new Date(Date.parse(SV.since) - 60000).toISOString() : '1970-01-01T00:00:00Z';
+    const r = await api('/rest/v1/obhod_kv?select=key,value,updated_at&order=updated_at.asc&updated_at=gt.' + encodeURIComponent(from));
+    if (!r.ok) throw new Error('pull ' + r.status);
+    const rows = await r.json();
+    const pending = new Set(diffKV(SV.base, toKV(S)).map(u => u.key));
+    const res = applyRemote(SV.base, rows, pending);
+    SV.base = res.kv; SV.since = maxStamp(rows, SV.since); svSave();
+    if (res.changed) {
+      const local = toKV(S), merged = { ...SV.base };
+      for (const k of pending) { if (local[k] === undefined) delete merged[k]; else merged[k] = local[k]; }
+      S = { ...S, ...fromKV(merged) };
+      try { localStorage.setItem(KEY, JSON.stringify(S)); } catch { /* нет хранилища */ }
+      requestRender();
+    }
+    setStatus('● обновлено ' + now(), 'ok');
+  } catch (err) {
+    setStatus(String(err.message) === 'access' ? 'нет доступа' : '○ нет связи — сохранено на телефоне', 'off');
+  } finally { busy = false; }
+}
+
+function showAuth(msg) { $('#auth').hidden = false; $('#au-msg').textContent = msg || ''; setStatus('вход не выполнен', 'off'); }
+async function authCall(kind) {
+  const email = $('#au-email').value.trim(), password = $('#au-pass').value;
+  if (!email || password.length < 6) { $('#au-msg').textContent = 'Email и пароль не короче 6 символов'; return; }
+  const url = kind === 'in' ? '/auth/v1/token?grant_type=password' : '/auth/v1/signup';
+  try {
+    const r = await fetch(SERVER.url + url, { method: 'POST', headers: { apikey: SERVER.key, 'Content-Type': 'application/json' }, body: JSON.stringify({ email, password }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) { $('#au-msg').textContent = kind === 'in' ? 'Неверный email или пароль, либо email не подтверждён' : 'Не удалось зарегистрироваться: ' + (j.msg || j.error_description || r.status); return; }
+    if (!j.access_token) { $('#au-msg').textContent = 'Письмо отправлено. Подтвердите email по ссылке и нажмите «Войти».'; return; }
+    await startSession(j);
+  } catch { $('#au-msg').textContent = 'Нет связи с сервером. Если файл открыт внутри приложения (Claude, Telegram, WhatsApp), откройте ссылку на приложение в Safari: встроенный просмотр не пускает к серверу.'; }
+}
+async function startSession(session) {
+  const fresh0 = !SV || !SV.base;
+  SV = { ...(SV || {}), session, base: fresh0 ? toKV(S) : SV.base, since: fresh0 ? '' : SV.since };
+  svSave();
+  const r = await api('/rest/v1/obhod_staff?select=email');
+  const ok = r.ok && (await r.json()).length > 0;
+  if (!ok) { showAuth('Вход выполнен, но ваш email не добавлен в отделение. Попросите заведующего добавить: ' + (session.user && session.user.email || '')); setStatus('нет доступа', 'off'); return; }
+  $('#auth').hidden = true;
+  await syncNow();
+}
+function logout() {
+  try { localStorage.removeItem(KEY); localStorage.removeItem(KEY + '-sync'); } catch { /* нет хранилища */ }
+  SV = null; S = fresh(); render(); showAuth('Вы вышли. Данные отделения остались на сервере.');
+}
+
+if (SERVER) {
+  $('#resetBtn').textContent = 'Выйти';
+  $('.demo').textContent = 'Общая база отделения. Изменения видны на всех телефонах после обновления (каждые 15 секунд или по нажатию на статус вверху).';
+  $('#sync').onclick = syncNow;
+  $('#au-in').onclick = () => authCall('in');
+  $('#au-up').onclick = () => authCall('up');
+  SV = svLoad();
+  if (SV && SV.session) { startSession(SV.session); } else showAuth();
+  setInterval(syncNow, +(globalThis.OBHOD_POLL_MS || 15000));
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) syncNow(); });
+}
+
+$('#today').textContent = new Date().toLocaleDateString('ru-RU', { weekday: 'short', day: 'numeric', month: 'long' });
+render();
+
+})();
+</script>
+</body>
+</html>
