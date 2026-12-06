@@ -144,6 +144,8 @@ em.w{background:var(--abg);color:var(--a)}em.d{background:transparent;color:var(
 .imr input{flex:0 0 22px}
 .dd-e{border-top:1px solid var(--line);padding:10px 0}.dd-e pre{white-space:pre-wrap;font:inherit;font-size:14px;margin:0 0 6px}.dd-e.empty pre{color:var(--mut)}
 .ddt{border-collapse:collapse;margin:0 0 6px;font-size:14px}.ddt td{border:1px solid var(--ink);padding:3px 8px}.ddt td:last-child{text-align:right;min-width:90px}
+.ghost.sm{min-height:32px;padding:2px 10px;font-size:13px}#devblk .add{display:flex;gap:8px;flex-wrap:wrap;align-items:end;margin:6px 0}#devblk .add label{flex:1}
+#summary{background:var(--accbg)}#summary pre.sm{white-space:pre-wrap;font:inherit;font-size:14px;margin:0 0 8px}
 </style>
 </head>
 <body data-role="doctor">
@@ -1050,7 +1052,44 @@ function im_sections(text) {
 const im_cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 const im_pick = (sec, keys) => { for (const k of keys) if (sec[k]) return sec[k]; return ''; };
 
+// Вставлен дневник (записи по времени «08:00 - 11:00»): берётся последняя запись.
+const IM_SLOT = /(?:^|\n)[^\n]*?\b\d{1,2}:\d{2}\s*[-–]\s*\d{1,2}:\d{2}[^\n]*/g;
+function im_lastDiary(t) {
+  const ms = [...t.matchAll(IM_SLOT)];
+  if (ms.length < 1) return null;
+  const last = ms[ms.length - 1], head = last[0], body = t.slice(last.index + head.length);
+  const lines = [head, ...body.split('\n')].map(x => x.trim()).filter(Boolean)
+    .filter(x => !/^(деж\S*\s+врач|дежурный врач|назначени[яе]\s+(по листу|получает))/i.test(x));
+  return lines;
+}
+
 function parseExam(text) {
+  const dl = im_lastDiary(String(text || '').replace(/\r/g, ''));
+  if (dl) {
+    const r = {}, all = dl.join('\n'), low = all.toLowerCase();
+    const prose = dl.filter(x => !/(чсс|чд)\s*[-–:]/i.test(x) && !/^\d{1,2}\.\d{1,2}\.\d{4}/.test(x) && !/\b\d{1,2}:\d{2}\s*[-–]\s*\d{1,2}:\d{2}/.test(x)).join(' ')
+      .replace(/\s*назначени[яе]\s+(по листу|получает)\.?/gi, '').replace(/\s+/g, ' ').trim();
+    let m = prose.match(/^состояние[^.]*?за сч[её]т\s+([^.]+)\.\s*/i);
+    if (m) r.stateWhy = m[1].trim();
+    const ex = prose.replace(/^состояние[^.]*\.\s*/i, '').trim();
+    if (ex) r.exam = ex;
+    const sup = im_support(low) || im_support(String(text || '').toLowerCase());
+    if (sup) r.support = sup;
+    return r;
+  }
+  return im_parseExam(text);
+}
+
+function im_support(low) {
+  if (/вч\s*-?\s*ивл|вчивл/.test(low)) return 'ВЧИВЛ';
+  if (/biphasic|duopap/.test(low)) return 'DuoPAP';
+  if (/ncpap/.test(low)) return 'nCPAP';
+  if (/cpap|сpap/.test(low)) return 'CPAP';
+  if (/(?:^|[^а-яё])ивл(?![а-яё])/.test(low)) return 'ИВЛ';
+  return '';
+}
+
+function im_parseExam(text) {
   const t = String(text || '').replace(/\r/g, ''), low = t.toLowerCase(), sec = im_sections(t), r = {};
   let m = low.match(/(\d{2})\s*\+\s*(\d)\s*нед/) || low.match(/(\d{2})\s*недел[а-яё]*\s*(\d)\s*(?:дн|день|дня|дней)/);
   if (m) r.ga = `${m[1]}+${m[2]}`;
@@ -1165,6 +1204,47 @@ function dayDiary(e, { start, days = {}, recs = [], doctor = '', plan = [], iv =
   return { entries, head: headTxt, foot, table, text: parts.join('\n\n') };
 }
 
+// Сводка за сутки к обходу: из почасовых замеров, листа медсестры, записей обхода и отметок манипуляций.
+// Только то, что внесено; пусто — так и пишется.
+
+
+
+
+
+const sm_n = (x) => parseFloat(String(x ?? '').replace(',', '.'));
+const sm_f = (n) => String(Math.round(n * 10) / 10).replace('.', ',');
+const sm_sup = (s) => (!s || s === '—' ? 'без поддержки' : s);
+
+function roundSummary(e, { now = new Date(), days = {}, recs = [] }) {
+  const t = now.toLocaleDateString('sv-SE'), to = now.getTime(), from = to - 864e5;
+  const my = days[e.id] || {}, today = my[t] || {}, pd = prevDate(days, e.id, t), prev = pd ? my[pd] : {};
+  const inW = (iso) => iso && Date.parse(iso) > from && Date.parse(iso) <= to;
+  const out = [];
+  const supNow = (today.vent && today.vent.support) || e.support, supPrev = prev && prev.vent && prev.vent.support;
+  out.push(`Поддержка: ${sm_sup(supNow)}${supPrev && supPrev !== supNow ? ` (было ${sm_sup(supPrev)})` : ''}`);
+  const v = vitals24(days, e.id, now), vs = withHours({}, v); delete vs.feed;
+  const vt = nurseSummary(vs); if (vt) out.push(`За 24 ч: ${vt}`);
+  const w = sm_n(today.sheet && today.sheet.weight), pw = sm_n(prev && prev.sheet && prev.sheet.weight);
+  if (w) out.push(`Масса ${w} г${pw ? ` (${w - pw >= 0 ? '+' : ''}${w - pw})` : ''}`);
+  const fs = windowSum(days, e.id, from, to, 'feed');
+  if (v.feed) out.push(`Кормление: последнее ${v.feed.last} мл${fs != null ? `, за сутки ${sm_f(fs)} мл` : ''}`);
+  const dz = sm_n(today.sheet && today.sheet.diuresis);
+  if (dz) out.push(`Диурез ${sm_f(dz)} мл${(pw || w) ? ` = ${sm_f(dz / ((pw || w) / 1000) / 24)} мл/кг/ч` : ''}`);
+  const mine = recs.filter(r => r.epId === e.id);
+  const ev = mine.filter(r => (r.kind === 'event' || r.kind === 'state') && inW(r.at)).sort((a, b) => (a.at < b.at ? -1 : 1));
+  if (ev.length) out.push('События:\n' + ev.map(r => `• ${hhmm(r.at)} ${r.text}`).join('\n'));
+  const res = mine.filter(r => r.kind === 'task' && inW(r.done)).sort((a, b) => (a.done < b.done ? -1 : 1));
+  if (res.length) out.push('Результаты:\n' + res.map(r => `• ${hhmm(r.done)} ${r.what || r.text}${r.result ? ': ' + r.result : ''}`).join('\n'));
+  const wait = waitingFor(recs, e.id);
+  if (wait.length) out.push('Ждём:\n' + wait.map(r => `• ${r.what || r.text} (с ${hhmm(r.at)})`).join('\n'));
+  if ((e.counters || []).length) out.push('Устройства: ' + e.counters.map(c => counterText(c, t)).join(', '));
+  const ab = (e.abx || []).filter(a => a.action !== 'stop');
+  if (ab.length) out.push('АБ: ' + ab.map(a => `${a.name} ${abxDay(a, t)}-е сут.`).join(', '));
+  const empty = !vt && !w && !v.feed && !dz && !ev.length && !res.length && !wait.length;
+  if (empty) out.push('За сутки записей нет');
+  return { lines: out, text: out.join('\n') };
+}
+
 // Синхронизация с сервером: состояние раскладывается на отдельные записи «ключ → значение»,
 // чтобы врач и медсестра правили разные записи и не затирали друг друга.
 // Удаление — запись со значением null (её видят все телефоны при следующем обновлении).
@@ -1243,6 +1323,7 @@ const maxStamp = (rows, cur) => rows.reduce((m, r) => (r.updated_at > m ? r.upda
 
 
 
+
 // Стартовый список отделения встраивается при сборке (build.mjs --seed); без него — демо на выдуманных детях.
 const SEED = globalThis.OBHOD_SEED || null;
 // Адрес общей базы встраивается при сборке (build.mjs --server); тогда данные берутся с сервера, а не из списка.
@@ -1250,6 +1331,7 @@ const SERVER = globalThis.OBHOD_SERVER || null;
 const KEY = SERVER ? 'obhod-oritn-server-v1' : SEED ? 'obhod-oritn-ward-v1' : 'obhod-oritn-demo-v2';
 const halls = () => (S.ward && S.ward.halls) || (SEED && SEED.halls) || DEFAULT_HALLS; // в общей базе залы приходят с сервера
 const DIAGNOSES = ['Наблюдение', 'РДС', 'Сепсис', 'НЭК', 'Асфиксия', 'БЛД', 'Другое'];
+const NURSE_HOURLY = ['hr', 'rr', 'spo2', 'bp', 't', 'feed', 'diuresis'];
 const SUPPORTS = ['—', 'ИВЛ', 'ВЧИВЛ', 'CPAP', 'nCPAP', 'DuoPAP', 'O₂'];
 const PLACES = [['кувеза', 'кувез'], ['ОРС', 'ОРС']];
 const NUTR = [['полном парентеральном', 'полное ПП'], ['частичном парентеральном', 'частичное ПП'], ['полном энтеральном', 'полное энтеральное']];
@@ -1416,6 +1498,7 @@ function renderDoctor(cur) {
   const tasks = S.tasks.filter(x => x.epId === cur.id);
   return `${head(cur)}
     ${proto ? `<p class="proto">По протоколу: ${esc(proto.protocol)}</p>` : ''}
+    ${summaryBlock(cur)}
     ${importBlock(cur)}
     ${roundBlock(cur)}
     ${ventBlock(cur)}
@@ -1531,8 +1614,8 @@ const im_parsed = {};
 function importBlock(cur) {
   const p = im_parsed[cur.id], e = S.eps[epIdx(cur.id)] || cur;
   const rows = p ? IMPORT_FIELDS.filter(([k]) => p[k] !== undefined && p[k] !== '') : [];
-  return `<div class="blk imp"><details data-key="imp"${isOpenSec('imp', false)}><summary>Вставить осмотр из Дамумеда</summary>
-    <p class="muted">Скопируйте в Дамумеде текст первичного осмотра и вставьте сюда. Разбор идёт на телефоне, сам текст не сохраняется.</p>
+  return `<div class="blk imp"><details data-key="imp"${isOpenSec('imp', false)}><summary>Вставить осмотр или вчерашний дневник из Дамумеда</summary>
+    <p class="muted">Первичный осмотр — разложится по полям. Дневник — возьмётся последняя запись: «за счёт…», осмотр и поддержка; из этого строится дневник на сегодня. Разбор на телефоне, сам текст не сохраняется.</p>
     <textarea id="im-text" rows="5" placeholder="Анамнез: … Объективно: … Диагноз: …"></textarea>
     <div class="btns"><button class="ghost" id="im-go">Разобрать</button></div>
     ${p ? (rows.length ? `<div class="imrows">${rows.map(([k, l]) => {
@@ -1551,6 +1634,13 @@ function bindImport(cur) {
     if (keys.includes('support')) { const r = rec(cur.id); r.vent = { ...(r.vent || {}), support: S.eps[i].support }; }
     delete im_parsed[cur.id]; save(); render();
   };
+}
+
+// ---------- сводка за сутки к обходу ----------
+function summaryBlock(cur) {
+  const e = S.eps[epIdx(cur.id)] || cur, r = roundSummary(e, { now: new Date(), days: S.days, recs: S.recs });
+  return `<div class="blk" id="summary"><p class="h">Сводка за сутки к обходу <span class="src">из записей медсестёр и врачей</span></p>
+    <pre class="sm">${esc(r.text)}</pre><button class="ghost" id="sm-copy">Копировать</button> <span id="sm-msg" class="muted"></span></div>`;
 }
 
 // ---------- дневник на сутки ----------
@@ -1631,13 +1721,40 @@ function prevLine(cur) {
   const pv = prevOf(cur.id), ns = pv && nurseSummary(pv.sheet);
   return ns ? `<p class="muted">Накануне (${ruDate(pv.date).slice(0, 5)}): ${esc(ns)}</p>` : '';
 }
+// Устройства и манипуляции: отметка с временем → счётчик суток и событие дня (попадает в дневник в свой промежуток).
+const DEV_LOG = /^(Установлен|Удалён|Введён)/;
+const hmNow = () => new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', hour12: false });
 function devBlock(cur) {
-  const t = todayISO(), list = cur.counters || [];
-  return `<div class="blk"><p class="h">Устройства и счётчики</p>
-    ${list.length ? list.map((c, i) => `<div class="row2"><span>${esc(counterText(c, t))}</span><button class="x" data-act="cdel" data-v="${i}" aria-label="Убрать">✕</button></div>`).join('') : '<p class="muted">Нет</p>'}
-    <details data-key="dev"${isOpenSec('dev', false)}><summary>Добавить</summary><div class="add">
-      <select id="c-kind">${COUNTER_KINDS.map(k => `<option>${esc(k)}</option>`).join('')}</select>
-      <input id="c-since" type="date" value="${t}" max="${t}" aria-label="С какого числа"><button id="c-add" class="ghost">Добавить</button></div></details></div>`;
+  const t = todayISO(), list = cur.counters || [], dayStart = new Date(t + 'T00:00:00').toISOString();
+  const abx = (cur.abx || []).filter(a => a.action !== 'stop');
+  const log = S.recs.filter(r => r.epId === cur.id && DEV_LOG.test(r.text) && r.at >= dayStart).sort((a, b) => (a.at < b.at ? -1 : 1));
+  return `<div class="blk" id="devblk"><p class="h">Устройства и счётчики</p>
+    ${list.length ? list.map((c, i) => `<div class="row2"><span>${esc(counterText(c, t))}</span><button class="ghost sm" data-cdel="${i}">Убрали</button></div>`).join('') : '<p class="muted">Нет</p>'}
+    <details data-key="dev"${isOpenSec('dev', false)}><summary>Отметить: поставили, убрали, ввели</summary>
+      <div class="add"><label>Время<input id="c-time" type="time" value="${hmNow()}"></label><label>Дата<input id="c-since" type="date" value="${t}" max="${t}"></label></div>
+      <div class="add"><select id="c-kind">${COUNTER_KINDS.map(k => `<option>${esc(k)}</option>`).join('')}</select><button id="c-add" class="ghost">Поставили</button></div>
+      ${abx.length ? `<p class="lbl">Ввели антибиотик</p><div class="chips">${abx.map(a => `<button class="chip" data-given="${esc(a.name)}">${esc(a.name)}</button>`).join('')}</div>` : ''}
+      <p class="muted">Время по умолчанию — сейчас; поправьте, если отмечаете позже. Событие попадёт в дневник в свой промежуток.</p></details>
+    ${log.length ? `<ul class="tl">${log.map(r => `<li>${hhmm(r.at)} ${esc(r.text)}${r.by ? ` <small>${esc(r.by)}</small>` : ''}</li>`).join('')}</ul>` : ''}</div>`;
+}
+const devBlockNurse = devBlock;
+function bindDev(cur) {
+  const when = () => {
+    const d = $('#c-since').value || todayISO(), tm = $('#c-time').value || hmNow();
+    return { date: d, at: new Date(`${d}T${tm}:00`).toISOString() };
+  };
+  const log = (text, at) => S.recs.push(makeRec({ epId: cur.id, kind: 'event', text, by: rd_by(), source: S.role === 'nurse' ? 'медсестра' : 'врач', now: at }));
+  $('#c-add').onclick = () => {
+    const i = epIdx(cur.id), k = $('#c-kind').value, w = when();
+    S.eps[i] = { ...S.eps[i], counters: [...(S.eps[i].counters || []), { kind: k, since: w.date, at: w.at }] };
+    log(`Установлен ${k}`, w.at); S.open.dev = true; save(); render();
+  };
+  card_all('[data-cdel]').forEach(b => b.onclick = () => {
+    const i = epIdx(cur.id), k = +b.dataset.cdel, c = (S.eps[i].counters || [])[k], w = when();
+    S.eps[i] = { ...S.eps[i], counters: (S.eps[i].counters || []).filter((_, j) => j !== k) };
+    if (c) log(`Удалён ${c.kind}`, w.at); save(); render();
+  });
+  card_all('[data-given]').forEach(b => b.onclick = () => { log(`Введён ${b.dataset.given}`, when().at); S.open.dev = true; save(); render(); });
 }
 function planBlock(cur) {
   const t = todayISO(), list = (cur.plans || []).map((p, i) => ({ ...p, i })).sort((a, b) => a.date.localeCompare(b.date));
@@ -1658,7 +1775,7 @@ function calcBlock(cur) {
 
 function renderNurse(cur) {
   const sh = dayOf(cur.id, todayISO()).sheet || {}, ps = (prevOf(cur.id) || {}).sheet || {}, tasks = S.tasks.filter(x => x.epId === cur.id);
-  const auto = nurseAuto(cur, todayISO()), v24 = withHours({}, vitals24(S.days, cur.id, new Date()));
+  const auto = nurseAuto(cur, todayISO());
   const n = S.notes[cur.id];
   return `${head(cur)}
     <div class="blk"><p class="h">Задачи от врача ${n && n.confirmed ? `<span class="src">обход ${n.confirmed}</span>` : ''}</p>
@@ -1670,12 +1787,15 @@ function renderNurse(cur) {
     ${hourBlock(cur)}
     <div class="blk" id="dzblk"><p class="h">Диурез <span class="src">итогом, не по часам</span></p>
       <div class="sheet"><label>Диурез, мл<input data-sheet="diuresis" inputmode="decimal" value="${esc(sh.diuresis || '')}" placeholder="${esc(ps.diuresis || '')}"></label></div></div>
-    <div class="blk"><p class="h">Мой лист за сутки <span class="src">врач видит это в карточке</span></p>
-      <div class="sheet">${SHEET_FIELDS.filter(([k]) => k !== 'diuresis').map(([k, label, unit]) => `<label>${label}${unit ? ',' + unit.replace(/^ /, ' ') : ''}
-        <input data-sheet="${k}" value="${esc(sh[k] || '')}" placeholder="${esc(v24[k] || ps[k] || '')}" ${['weight', 'hr', 'rr', 'spo2', 'diuresis', 'feed', 'apnea'].includes(k) ? 'inputmode="decimal"' : ''}></label>`).join('')}</div>
-      <p id="saved" class="muted">${nurseSummary(sh) ? 'Сохранено на этом устройстве' : 'Заполните то, что обычно пишете в свой лист. Серым — вчерашнее.'}</p>
-      <details data-key="nx"${isOpenSec('nx', false)}><summary>Остальные строки бумажного листа</summary>
-        <p class="muted">ПВК, ЦВК, зонд, ЭТТ и антибиотики заполняются сами из карточки врача; впишите, только если нужно иначе.</p>
+    ${devBlockNurse(cur)}
+    <div class="blk" id="daily"><p class="h">Раз в сутки <span class="src">врач видит это в карточке</span></p>
+      <p class="muted">ЧСС, ЧД, SpO₂, АД, t° и кормление вносятся выше, по часам. Здесь — то, что пишут один раз за сутки.</p>
+      <div class="sheet">${SHEET_FIELDS.filter(([k]) => !NURSE_HOURLY.includes(k)).map(([k, label, unit]) => `<label>${label}${unit ? ',' + unit.replace(/^ /, ' ') : ''}
+        <input data-sheet="${k}" value="${esc(sh[k] || '')}" placeholder="${esc(ps[k] || '')}" ${['weight', 'apnea'].includes(k) ? 'inputmode="decimal"' : ''}></label>`).join('')}</div>
+      <p id="saved" class="muted">${nurseSummary(sh) ? 'Сохранено' : 'Серым — вчерашнее.'}</p></div>
+    <div class="blk"><p class="h">Печать листа медсестры</p>
+      <p class="muted">Лист в Word собирается сам: замеры по часам, диурез, строки «раз в сутки», катетеры и антибиотики — из отметок «Поставили / Убрали / Ввели». Ниже — строки бумажного бланка, которые нужно вписать руками, если они есть.</p>
+      <details data-key="nx"${isOpenSec('nx', false)}><summary>Дополнительные строки бланка</summary>
         <div class="sheet">${NURSE_EXTRA.map(([k, l]) => `<label>${l}<input data-sheet="${k}" value="${esc(sh[k] || '')}" placeholder="${esc(auto[k] || ps[k] || '')}"></label>`).join('')}</div></details>
       <div class="btns"><button class="primary" id="nursedl">Скачать лист медсестры</button></div><p id="nursemsg" class="muted"></p></div>`;
 }
@@ -1726,6 +1846,7 @@ function bindCard(cur) {
   const card = $('#card');
   card.querySelectorAll('details[data-key]').forEach(d => d.ontoggle = () => { S.open[d.dataset.key] = d.open; save(); });
   bindMove(cur);
+  if (S.role === 'doctor' || S.role === 'nurse') bindDev(cur);
   const tr = $('#tr');
   if (tr) tr.onclick = () => {
     if (armed !== 'tr' + cur.id) { armed = 'tr' + cur.id; tr.textContent = 'Точно перевести?'; tr.classList.add('arm'); return; }
@@ -1738,7 +1859,6 @@ function bindCard(cur) {
       if (act === 'sup') { S.eps[i] = { ...e, support: v }; const r = rec(cur.id); r.vent = { ...(r.vent || {}), support: v }; save(); render(); return; }
       if (act === 'place') { S.eps[i] = { ...e, place: v }; save(); render(); return; }
       if (act === 'nutr') { S.eps[i] = { ...e, nutrition: e.nutrition === v ? '' : v }; save(); render(); return; }
-      if (act === 'cdel') { S.eps[i] = { ...e, counters: (e.counters || []).filter((_, k) => k !== +v) }; save(); render(); return; }
       if (act === 'pdel') { S.eps[i] = { ...e, plans: (e.plans || []).filter((_, k) => k !== +v) }; save(); render(); return; }
       if (act === 'sel') n.sel = [...toggle(new Set(n.sel), v)];
       else if (act === 'status') S.eps[i] = { ...e, status: +v };
@@ -1751,6 +1871,7 @@ function bindCard(cur) {
     bindRound(cur);
     bindImport(cur);
     bindDayDiary(cur);
+    $('#sm-copy').onclick = () => copyText($('#summary pre').textContent, '#sm-msg');
     const live = () => { $('#dtext').textContent = diaryText(cur); };
     card.querySelectorAll('[data-vent]').forEach(inp => inp.oninput = () => {
       const r = rec(cur.id), e = S.eps[epIdx(cur.id)]; (r.vent || (r.vent = {}))[inp.dataset.vent] = inp.value; r.vent.support = e.support; save();
@@ -1762,10 +1883,6 @@ function bindCard(cur) {
       $('#calc-out').innerHTML = '<b>' + esc(calcText(cur)) + '</b>';
     });
     $('#watch').oninput = (ev) => { const i = epIdx(cur.id); S.eps[i] = { ...S.eps[i], watch: ev.target.value }; save(); };
-    $('#c-add').onclick = () => {
-      const i = epIdx(cur.id), since = $('#c-since').value || todayISO();
-      S.eps[i] = { ...S.eps[i], counters: [...(S.eps[i].counters || []), { kind: $('#c-kind').value, since }] }; save(); render();
-    };
     $('#p-add').onclick = () => {
       const what = $('#p-what').value.trim(), date = $('#p-date').value;
       if (!what || !date) { $('#p-err').textContent = 'Укажите, что и когда'; return; }
