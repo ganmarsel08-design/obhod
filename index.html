@@ -135,6 +135,7 @@ em.w{background:var(--abg);color:var(--a)}em.d{background:transparent;color:var(
 .dy.now{border-color:var(--acc)}.dy.on{background:var(--deep);color:#fff;border-color:var(--deep)}.dy.on small,.dy.on i{color:#fff}
 .vdl{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--mut)}.vdl input{width:auto;min-height:36px}
 .daybar{background:var(--abg)}
+.strip{position:relative}
 </style>
 </head>
 <body data-role="doctor">
@@ -1480,6 +1481,7 @@ function render() {
   if (S.role === 'shift') viewDate = todayISO();
   renderTop(); renderBoard();
   $('#days').innerHTML = S.role === 'shift' ? '' : dayStrip();
+  { const st = $('#days .strip'), on = $('#days .dy.on'); if (st && on) st.scrollLeft = on.offsetLeft - (st.clientWidth - on.offsetWidth) / 2; }
   const card = $('#card');
   if (S.role === 'shift') { card.innerHTML = renderShift(); bindShift(); }
   else if (past) { const c = bedMap(S.eps)[S.selBed]; card.innerHTML = c ? renderDay(c, viewDate) : `<div class="cardhead plain"><div class="num">${S.selBed}</div><div class="who"><h2>Койка свободна</h2></div></div>`; }
