@@ -140,6 +140,7 @@ em.w{background:var(--abg);color:var(--a)}em.d{background:transparent;color:var(
 #hr-list li{font-size:14px}
 .dz{display:flex;align-items:center;gap:8px;margin-top:8px}.dz input{max-width:120px}
 .hbtns{display:flex;flex-direction:column;gap:6px}.chip.occ{background:var(--abg)}.mvblk{background:var(--accbg)}
+.imp summary{font-weight:600;cursor:pointer}.imr{display:flex;gap:8px;align-items:flex-start;padding:8px 0;border-bottom:1px solid var(--line)}.imr input{width:22px;height:22px;margin-top:2px}.imrows{margin-top:8px}
 </style>
 </head>
 <body data-role="doctor">
@@ -997,6 +998,56 @@ function hourRows(days, id, date) {
     text: HOURLY.filter(([k]) => vt_has(hs[h][k])).map(([k, l, u]) => `${l} ${hs[h][k]}${u}`).join(', ') }));
 }
 
+// Разбор текста первичного осмотра, скопированного из МИС (Дамумед), по полям карточки.
+// Правилами на телефоне, без интернета. Чего нет в тексте — не подставляется.
+const IM_HEADS = ['Жалобы', 'Акушерский анамнез', 'Анамнез жизни', 'Анамнез заболевания', 'Анамнез', 'Объективный статус', 'Объективно',
+  'Status praesens', 'Обоснование диагноза', 'Клинический диагноз', 'Основной диагноз', 'Диагноз', 'План обследования', 'План лечения',
+  'План', 'Рекомендации', 'Назначения', 'Лечение'];
+const im_esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const IM_HEAD_RE = new RegExp(`(?:^|\\n)[ \\t]*(${IM_HEADS.map(im_esc).join('|')})[ \\t]*:`, 'gi');
+
+function im_sections(text) {
+  const out = {}, ms = [...text.matchAll(IM_HEAD_RE)];
+  ms.forEach((m, i) => {
+    const key = m[1].toLowerCase(), end = i + 1 < ms.length ? ms[i + 1].index : text.length;
+    const body = text.slice(m.index + m[0].length, end).replace(/\s+/g, ' ').trim();
+    if (body && !(key in out)) out[key] = body;
+  });
+  return out;
+}
+const im_cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+const im_pick = (sec, keys) => { for (const k of keys) if (sec[k]) return sec[k]; return ''; };
+
+function parseExam(text) {
+  const t = String(text || '').replace(/\r/g, ''), low = t.toLowerCase(), sec = im_sections(t), r = {};
+  let m = low.match(/(\d{2})\s*\+\s*(\d)\s*нед/) || low.match(/(\d{2})\s*недел[а-яё]*\s*(\d)\s*(?:дн|день|дня|дней)/);
+  if (m) r.ga = `${m[1]}+${m[2]}`;
+  else if ((m = low.match(/(?:срок[а-яё]*|гестац[а-яё]*|возраст[а-яё]*)[^\d\n]{0,20}(\d{2})\s*нед/))) r.ga = m[1];
+  if ((m = low.match(/масс[а-яё]*\s*(?:при рождении|тела)?[^\d\n]{0,15}(\d{3,4})\s*(?:г|гр)(?![а-яё])/))) r.birthWeight = +m[1];
+  const hist = im_pick(sec, ['анамнез', 'анамнез жизни', 'акушерский анамнез', 'анамнез заболевания']);
+  if (hist) r.hist = im_cap(hist);
+  const exam = im_pick(sec, ['объективно', 'объективный статус', 'status praesens']);
+  if (exam) r.exam = im_cap(exam);
+  if ((m = t.match(/тяжесть состояния (?:обусловлена|за сч[её]т)\s+([^.\n]+)/i))) r.stateWhy = m[1].trim();
+  const dx = im_pick(sec, ['диагноз', 'клинический диагноз', 'основной диагноз']);
+  if (dx) r.dxFull = dx;
+  if (/вч\s*-?\s*ивл|вчивл|вчо/.test(low)) r.support = 'ВЧИВЛ';
+  else if (/duopap/.test(low)) r.support = 'DuoPAP';
+  else if (/ncpap/.test(low)) r.support = 'nCPAP';
+  else if (/cpap|сpap/.test(low)) r.support = 'CPAP';
+  else if (/(?:^|[^а-яё])ивл(?![а-яё])/.test(low)) r.support = 'ИВЛ';
+  return r;
+}
+
+const IMPORT_FIELDS = [['dxFull', 'Диагноз'], ['ga', 'Срок гестации'], ['birthWeight', 'Масса при рождении, г'], ['hist', 'Анамнез'],
+  ['stateWhy', 'Тяжесть состояния за счёт'], ['exam', 'Осмотр'], ['support', 'Поддержка']];
+
+function applyExam(ep, parsed, keys) {
+  const out = { ...ep };
+  for (const k of keys) if (parsed[k] !== undefined && parsed[k] !== '') out[k] = parsed[k];
+  return out;
+}
+
 // Синхронизация с сервером: состояние раскладывается на отдельные записи «ключ → значение»,
 // чтобы врач и медсестра правили разные записи и не затирали друг друга.
 // Удаление — запись со значением null (её видят все телефоны при следующем обновлении).
@@ -1064,6 +1115,7 @@ function applyRemote(base, rows, pendingKeys) {
 }
 
 const maxStamp = (rows, cur) => rows.reduce((m, r) => (r.updated_at > m ? r.updated_at : m), cur || '');
+
 
 
 
@@ -1246,6 +1298,7 @@ function renderDoctor(cur) {
   const tasks = S.tasks.filter(x => x.epId === cur.id);
   return `${head(cur)}
     ${proto ? `<p class="proto">По протоколу: ${esc(proto.protocol)}</p>` : ''}
+    ${importBlock(cur)}
     ${roundBlock(cur)}
     ${ventBlock(cur)}
     <div class="blk"><p class="h">Что было за сутки <span class="src">${st.src}</span></p><p>${esc(st.text)}${cur.events ? '. ' + esc(cur.events) : ''}</p>
@@ -1350,6 +1403,33 @@ function bindMove(cur) {
     if (other) S.recs.push(makeRec({ epId: other.id, kind: 'event', text: `Переложен с койки ${to} на ${from}`, by, source: S.role === 'nurse' ? 'медсестра' : 'врач', now: at }));
     movingId = null; S.selBed = to; save(); render();
   });
+}
+
+// ---------- вставка первичного осмотра из МИС: разбор на телефоне, текст нигде не хранится ----------
+const im_parsed = {};
+function importBlock(cur) {
+  const p = im_parsed[cur.id], e = S.eps[epIdx(cur.id)] || cur;
+  const rows = p ? IMPORT_FIELDS.filter(([k]) => p[k] !== undefined && p[k] !== '') : [];
+  return `<div class="blk imp"><details data-key="imp"${isOpenSec('imp', false)}><summary>Вставить осмотр из Дамумеда</summary>
+    <p class="muted">Скопируйте в Дамумеде текст первичного осмотра и вставьте сюда. Разбор идёт на телефоне, сам текст не сохраняется.</p>
+    <textarea id="im-text" rows="5" placeholder="Анамнез: … Объективно: … Диагноз: …"></textarea>
+    <div class="btns"><button class="ghost" id="im-go">Разобрать</button></div>
+    ${p ? (rows.length ? `<div class="imrows">${rows.map(([k, l]) => {
+      const old = String(e[k] ?? '').trim(), repl = old && old !== String(p[k]);
+      return `<label class="imr"><input type="checkbox" data-imk="${k}"${repl ? '' : ' checked'}><span><b>${l}</b>${repl ? ' <small class="warn">заменит текущее</small>' : ''}<br>${esc(p[k])}</span></label>`;
+    }).join('')}<div class="btns"><button class="primary" id="im-ok">Принять отмеченное</button></div></div>`
+      : '<p class="warn">В тексте не нашлось знакомых пунктов (Анамнез, Объективно, Диагноз, срок, масса). Пришлите образец, подстрою разбор.</p>') : ''}
+    </details></div>`;
+}
+function bindImport(cur) {
+  $('#im-go').onclick = () => { im_parsed[cur.id] = parseExam($('#im-text').value); S.open.imp = true; render(); };
+  const ok = $('#im-ok');
+  if (ok) ok.onclick = () => {
+    const keys = [...card_all('[data-imk]')].filter(c => c.checked).map(c => c.dataset.imk), i = epIdx(cur.id);
+    S.eps[i] = applyExam(S.eps[i], im_parsed[cur.id], keys);
+    if (keys.includes('support')) { const r = rec(cur.id); r.vent = { ...(r.vent || {}), support: S.eps[i].support }; }
+    delete im_parsed[cur.id]; save(); render();
+  };
 }
 
 // ---------- обход фразой: событие / состояние / задача ----------
@@ -1530,6 +1610,7 @@ function bindCard(cur) {
       changed(cur.id);
     });
     bindRound(cur);
+    bindImport(cur);
     const live = () => { $('#dtext').textContent = diaryText(cur); };
     card.querySelectorAll('[data-vent]').forEach(inp => inp.oninput = () => {
       const r = rec(cur.id), e = S.eps[epIdx(cur.id)]; (r.vent || (r.vent = {}))[inp.dataset.vent] = inp.value; r.vent.support = e.support; save();
