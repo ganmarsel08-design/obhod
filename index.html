@@ -327,8 +327,9 @@ const STEPS = {
   other: ['Назначено', 'Выполнено'],
 };
 
-function makeTasks(ep, sel, extra) {
-  const t = (kind, title) => ({ id: ep.id + ':' + title, epId: ep.id, kind, title, step: 0 });
+// Номер задачи включает день назначения: сегодняшний ОАК — новая задача, даже если вчерашний уже выполнен.
+function makeTasks(ep, sel, extra, day = new Date().toLocaleDateString('sv-SE')) {
+  const t = (kind, title) => ({ id: `${ep.id}:${day}:${title}`, epId: ep.id, kind, title, step: 0, day });
   const out = [];
   ALL_LABS.filter(x => sel.has(x)).forEach(x => out.push(t('lab', x)));
   INSTR.filter(x => sel.has(x)).forEach(x => out.push(t('instr', x)));
@@ -1139,6 +1140,7 @@ function applyExam(ep, parsed, keys) {
 // [начало, конец, полный осмотр?] — как в образцах; последний — итог смены в 07:30.
 const DD_SLOTS = [['08:00', '11:00', 1], ['11:00', '14:00', 0], ['14:00', '16:30', 0], ['16:30', '20:00', 1], ['20:00', '23:00', 0],
   ['23:00', '02:00', 0], ['02:00', '05:00', 0], ['05:00', '07:00', 0], ['07:30', null, 1]];
+const DD_QUIET = 'За время наблюдения состояние ребенка {s}.'; // в промежутке нет ни замеров, ни событий — динамику не утверждаем
 const DD_MID = ['За время наблюдения состояние ребенка {s}, без отрицательной динамики.', 'На момент осмотра состояние ребенка {s}, за время наблюдения без ухудшения.',
   'Состояние ребенка {s} за время наблюдения без ухудшения.'];
 const dd_iso = (d) => d.toLocaleDateString('sv-SE');
@@ -1152,12 +1154,20 @@ const dayStartOf = (now) => { const d = new Date(now); if (d.getHours() < 8) d.s
 
 function dd_at(start, hm, next) { const d = new Date(`${start}T${hm}:00`); if (next) d.setDate(d.getDate() + 1); return d; }
 
-function dd_access(e) {
+// Размеры трубки и зонда в приложении не ведутся — место под них оставляем пустым, как «__» в остальном дневнике.
+function dd_sizes(e) {
+  const k = (e.counters || []).map(c => c.kind), p = [];
+  if (k.includes('ЭТТ')) p.push('Размер эндотрахеальной трубки № __ в глубине __ см.');
+  if (k.includes('Желудочный зонд')) p.push('Размер ж/зонда № __ глубина __ см.');
+  return p.join(' ');
+}
+
+function dd_access(e, got) {
   const k = (e.counters || []).map(c => c.kind);
   const p = [];
   if (k.some(x => /ЦВК|PICC|Пупочный венозный/.test(x))) p.push('Функционирует центральная венозная линия, реакции нет.');
   else if (k.includes('ПВК')) p.push('Функционирует периферический венозный катетер, реакции нет.');
-  p.push('Назначения получает.');
+  if (got) p.push('Назначения получает.'); // только если есть замер медсестры или выполненное назначение
   return p.join(' ');
 }
 
@@ -1178,25 +1188,29 @@ function dayDiary(e, { start, days = {}, recs = [], doctor = '', plan = [], iv =
   const sign = doctor ? `Дежурный врач ОИТН: ${doctor}` : 'Дежурный врач ОИТН: __';
   const mine = recs.filter(r => r.epId === e.id);
   const entries = DD_SLOTS.map(([a, b, full], i) => {
-    const nextA = i >= 6, from = dd_at(start, a, nextA), to = b ? dd_at(start, b, nextA || i === 5) : dd_at(start, '08:00', true);
+    const nextA = i >= 6, from = dd_at(start, a, nextA);
+    // Промежутки смыкаются без щелей: запись 05:00-07:00 держит всё до 07:30, где начинается итог смены.
+    const to = i === 7 ? dd_at(start, '07:30', true) : b ? dd_at(start, b, nextA || i === 5) : dd_at(start, '08:00', true);
     const lv = windowLast(days, e.id, from.getTime(), to.getTime()), sat = windowSat(days, e.id, from.getTime(), to.getTime());
     const label = b ? `${a}-${b}` : a;
-    const vit = `${label} ЧД – ${dd_b(lv.rr)} ЧСС - ${dd_b(lv.hr)} Т-${dd_b(lv.t)} АД-${dd_bp(lv.bp)} мм.рт.ст. Sat ${dd_b(sat)}%.`;
+    const vit = `${label} ЧД – ${INVASIVE.includes(e.support) ? 'ИВЛ' : dd_b(lv.rr)} ЧСС - ${dd_b(lv.hr)} Т-${dd_b(lv.t)} АД-${dd_bp(lv.bp)} мм.рт.ст. Sat ${dd_b(sat)}%.`;
     const inW = (iso) => iso && Date.parse(iso) >= from.getTime() && Date.parse(iso) < to.getTime();
     const ev = [...mine.filter(r => (r.kind === 'event' || r.kind === 'state') && inW(r.at)).map(r => ({ at: r.at, t: `${dd_hm(new Date(r.at))} — ${dd_low(dd_dot(r.text))}` })),
       ...mine.filter(r => r.kind === 'task' && inW(r.done)).map(r => ({ at: r.done, t: `${dd_hm(new Date(r.done))} — ${r.text}${r.result ? ': ' + r.result : ''}.` }))]
       .sort((x, y) => (x.at < y.at ? -1 : 1)).map(x => x.t);
-    const head = i === 8 ? `За время дежурства ${fullState}` : full ? (i === 0 ? 'С' : 'За время наблюдения с') + fullState.slice(1) : DD_MID[i === 1 ? 0 : i === 2 ? 1 : 2].replace('{s}', st);
+    const doneN = mine.filter(r => r.kind === 'task' && inW(r.done)).length;
+    const quiet = !Object.keys(lv).length && !ev.length;
+    const head = i === 8 ? `За время дежурства ${fullState}` : full ? (i === 0 ? 'С' : 'За время наблюдения с') + fullState.slice(1) : (quiet ? DD_QUIET : DD_MID[i === 1 ? 0 : i === 2 ? 1 : 2]).replace('{s}', st);
     const feedNow = lv.feed ? `Получает энтеральное кормление по ${lv.feed} мл через ж/з.` : '';
     const ivNow = iv && iv.mlh > 0 ? `Инфузионная терапия со скоростью ${dd_f(iv.mlh)} мл/ч.` : '';
     const lines = [vit, [head, body, feedNow, ivNow].filter(Boolean).join(' '), ...ev,
-      `Неврологический статус: ${full && neuro ? dd_dot(neuro) : 'прежний.'}`];
+      ...(full ? [`Неврологический статус: ${neuro ? dd_dot(neuro) : '__.'}`] : neuro ? ['Неврологический статус: прежний.'] : [])];
     if (i === 0) {
       const tr = (x) => /^(продолж|начать|начат|отмен|назнач)/i.test(x) || /терапи|мг\/кг/i.test(x);
       lines.push('В плане обследования:', 'Мониторинг показателей гемодинамики (ЧСС, АД, Sat).', ...plan.filter(x => !tr(x)).map(dd_dot));
       const t = plan.filter(tr); if (t.length) lines.push('В плане лечения:', ...t.map(dd_dot));
     }
-    lines.push(dd_access(e), sign);
+    lines.push(dd_access(e, Object.keys(lv).length > 0 || doneN > 0)); if (dd_sizes(e)) lines.push(dd_sizes(e)); lines.push(sign);
     return { label, from: from.toISOString(), filled: Object.keys(lv).length > 0, text: lines.join('\n') };
   });
   const d2 = dd_iso(dd_at(start, '08:00', true)), dol = dayNow(e, start), p = pma(e.ga, dol);
@@ -1931,7 +1945,7 @@ function bindCard(cur) {
       const fresh = S.eps.find(e => e.id === cur.id);
       n.confirmed = now();
       { const r = rec(cur.id); r.obs = { ...(r.obs || {}), plan: autoPlan(fresh).join('\n') }; }
-      S.tasks = mergeTasks(S.tasks, cur.id, makeTasks(fresh, new Set(n.sel), n.extra));
+      S.tasks = mergeTasks(S.tasks, cur.id, makeTasks(fresh, new Set(n.sel), n.extra, todayISO()));
       save(); render();
     };
   } else if (S.role === 'nurse') {
