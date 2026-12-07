@@ -169,6 +169,17 @@ table.mt tr.grp td{text-align:left;font-weight:700;background:#eaeaea}
 .page.mon{overflow-x:auto}
 .sign{margin-top:16px}
 @media print{.noprint{display:none!important}table.mt td.s{background:#eee}}
+
+/* компактнее: пояснения мельче, свёрнутые разделы с короткой строкой */
+.src{font-size:10px;opacity:.75}
+.blk details>summary{font-weight:600;padding:2px 0}
+.blk details[open]>summary{margin-bottom:6px}
+details.legend{margin:4px 2px;font-size:12px;color:var(--muted,#667)}
+details.legend>summary{cursor:pointer}
+.days{display:flex;align-items:center;gap:6px}
+.days .strip{flex:1;min-width:0}
+.vdl{display:flex;align-items:center;font-size:20px;position:relative;padding:0 4px}
+.vdl input{position:absolute;inset:0;opacity:0;width:100%}
 </style>
 </head>
 <body data-role="doctor">
@@ -185,7 +196,7 @@ table.mt tr.grp td{text-align:left;font-weight:700;background:#eaeaea}
   <div class="layout">
     <section class="boardwrap">
       <div id="board"></div>
-      <p class="legend"><i class="d1"></i>стабилен <i class="d2"></i>наблюдать <i class="d3"></i>тяжёлый · <em>АБ</em> антибиотик · <em class="t">2</em> открытые задачи · <em class="due">!</em> плановое сегодня · <em class="gap">⏱3ч</em> нет почасового замера</p>
+      <details class="legend"><summary>Обозначения</summary><p class="legend"><i class="d1"></i>стабилен <i class="d2"></i>наблюдать <i class="d3"></i>тяжёлый · <em>АБ</em> антибиотик · <em class="t">2</em> открытые задачи · <em class="due">!</em> плановое сегодня · <em class="gap">⏱3ч</em> нет почасового замера</p></details>
     </section>
     <section id="card" class="card"></section>
   </div>
@@ -1808,8 +1819,9 @@ function renderDoctor(cur) {
       <details data-key="abx"${isOpenSec('abx', false)}><summary>Начать другой</summary><div class="chips">${notOn.map(a => chip(a, false, 'start')).join('')}</div></details></div>
     ${section('Анализы', sug.labs, LABS, sel)}
     ${section('Инструментальные', sug.instr, [{ group: '', items: INSTR }], sel)}
-    <div class="blk"><p class="h">Другое решение</p><input id="extra" placeholder="Экстубация, трансфузия эр. массы" value="${esc(n.extra)}"></div>
-    <div class="blk"><p class="h">Дежурному</p><input id="watch" placeholder="На что смотреть ночью" value="${esc(cur.watch || '')}"></div>
+    <div class="blk"><details data-key="more"${isOpenSec('more', !!(n.extra || cur.watch))}><summary>Другое решение, дежурному${n.extra || cur.watch ? ' · заполнено' : ''}</summary>
+      <p class="lbl">Другое решение</p><input id="extra" placeholder="Экстубация, трансфузия эр. массы" value="${esc(n.extra)}">
+      <p class="lbl">Дежурному</p><input id="watch" placeholder="На что смотреть ночью" value="${esc(cur.watch || '')}"></details></div>
     <div class="btns"><button class="primary" data-dtab="diary">Дальше: дневник →</button></div>
     </div>
     ${sec('diary')}
@@ -1851,7 +1863,7 @@ function dayStrip() {
   if (!list.includes(viewDate)) list.unshift(viewDate);
   const wd = ['вс', 'пн', 'вт', 'ср', 'чт', 'пт', 'сб'];
   return `<div class="strip">${list.map(d => `<button data-day="${d}" class="dy${d === viewDate ? ' on' : ''}${d === t ? ' now' : ''}"><small>${wd[new Date(d + 'T12:00:00').getDay()]}</small><b>${+d.slice(8)}</b><i>${has.has(d) ? '•' : ''}</i></button>`).join('')}</div>
-    <label class="vdl">Другая дата <input id="vd" type="date" value="${viewDate}" max="${t}"></label>`;
+    <label class="vdl" title="Другая дата">📅<input id="vd" type="date" value="${viewDate}" max="${t}"></label>`;
 }
 function renderDay(cur, date) {
   const t = todayISO(), d = daysWithHours(S.days, cur.id)[date] || {}, pd = prevDate(S.days, cur.id, date), pv = pd ? (S.days[cur.id][pd].vent || {}) : {};
@@ -2008,17 +2020,20 @@ function roundBlock(cur) {
   const d = dayOf(cur.id, t), pv = (prevOf(cur.id) || {}).vent;
   const auto = [[ventLine(cur.support, d.vent || {}, pv), 'дыхание'], [nurseSummary(withHours(d.sheet, vitals24(S.days, cur.id, new Date()))), 'лист медсестры, 24 ч']].filter(([x]) => x);
   const li = (r) => `<li>${esc(r.text)} <small>${rd_meta(r)}</small></li>`;
-  return `<div class="blk round"><p class="h">Обход фразой <span class="src">разбор на телефоне, ничего не уходит наружу</span></p>
+  const ctxN = ev.length + st.length + auto.length;
+  return `<div class="blk round"><details data-key="phrase"${isOpenSec('phrase', !!(rows.length || n.phrase))}><summary>Записать фразой</summary>
     <textarea id="ph-text" rows="3" placeholder="Например: ночью было два апноэ, сейчас на CPAP, после обхода взять КЩС">${esc(n.phrase || '')}</textarea>
     <div class="btns"><button class="ghost" id="ph-go">Разобрать</button></div>
     ${rows.length ? `<div class="phrows">${rows.map((r, i) => `<div class="phr"><select data-phk="${i}">${RD_KINDS.map(([v, l]) => `<option value="${v}"${(r.kind || '') === v ? ' selected' : ''}>${l}</option>`).join('')}</select>
       <input data-pht="${i}" value="${esc(r.text)}">${r.when ? `<small>${esc(r.when)}</small>` : ''}</div>`).join('')}
-      <div class="btns"><button class="primary" id="ph-ok">Подтвердить</button></div></div>` : ''}
+      <div class="btns"><button class="primary" id="ph-ok">Подтвердить</button></div></div>` : ''}</details>
+    ${wait.length ? `<p class="lbl">Ждём результат</p><ul class="tl" id="rb-wait">${wait.map(r => `<li class="wait">⏳ ${esc(r.text)} <small>с ${hhmm(r.at)}</small>
+      <span class="rs"><input data-res placeholder="Результат"><button class="chip" data-rclose="${r.id}">Готово</button></span></li>`).join('')}</ul>` : ''}
+    <details data-key="rbctx"${isOpenSec('rbctx', false)}><summary>За сутки подробно${ctxN ? ` · ${ctxN}` : ''}</summary>
     <p class="lbl">С вчерашнего обхода</p><ul class="tl" id="rb-events">${ev.length ? ev.map(li).join('') : '<li class="muted">Записей нет</li>'}</ul>
     <p class="lbl">Известно сегодня</p><ul class="tl" id="rb-state">${st.map(li).join('')}${auto.map(([x, src]) => `<li>${esc(x)} <small>${src}</small></li>`).join('')}${st.length || auto.length ? '' : '<li class="muted">Пока ничего не внесено</li>'}</ul>
     <label class="dz">Диурез, мл<input id="dz" inputmode="decimal" value="${esc((d.sheet || {}).diuresis || '')}"></label><p id="dzh" class="muted">${esc(dzHint(cur))}</p>
-    <p class="lbl">Решения и ожидание</p><ul class="tl" id="rb-dec">${wait.map(r => `<li class="wait">⏳ ${esc(r.text)} <small>ждём результат · с ${hhmm(r.at)}${r.when ? ' · ' + esc(r.when) : ''}${r.by ? ' · ' + esc(r.by) : ''}</small>
-      <span class="rs"><input data-res placeholder="Результат"><button class="chip" data-rclose="${r.id}">Готово</button></span></li>`).join('')}${done.map(r => `<li class="fin">✓ ${esc(r.text)}${r.result ? ' — ' + esc(r.result) : ''} <small>${hhmm(r.done)}</small></li>`).join('')}${wait.length || done.length ? '' : '<li class="muted">Нет</li>'}</ul></div>`;
+    <p class="lbl">Решения и ожидание</p><ul class="tl" id="rb-dec">${wait.map(r => `<li class="wait">⏳ ${esc(r.text)} <small>ждём результат · с ${hhmm(r.at)}${r.when ? ' · ' + esc(r.when) : ''}${r.by ? ' · ' + esc(r.by) : ''}</small></li>`).join('')}${done.map(r => `<li class="fin">✓ ${esc(r.text)}${r.result ? ' — ' + esc(r.result) : ''} <small>${hhmm(r.done)}</small></li>`).join('')}${wait.length || done.length ? '' : '<li class="muted">Нет</li>'}</ul></details></div>`;
 }
 function dzHint(cur) {
   const ml = parseFloat(String((dayOf(cur.id, todayISO()).sheet || {}).diuresis || '').replace(',', '.')), w = curWeight(cur, S.days, todayISO());
@@ -2050,7 +2065,8 @@ function ventBlock(cur) {
   const t = todayISO(), v = dayOf(cur.id, t).vent || {}, pv = (prevOf(cur.id) || {}).vent || {}, pd = prevDate(S.days, cur.id, t);
   const f = VENT_FIELDS[cur.support] || [], sup = cur.support || '—';
   return `<div class="blk"><p class="h">Дыхание ${pd && Object.values(pv).some(Boolean) ? `<span class="src">серым — ${ruDate(pd).slice(0, 5)}</span>` : ''}</p>
-    <div class="chips">${SUPPORTS.map(s => `<button class="chip${sup === s ? ' on' : ''}" data-act="sup" data-v="${esc(s)}">${s === '—' ? 'без поддержки' : esc(s)}</button>`).join('')}</div>
+    <details data-key="sup"${isOpenSec('sup', false)}><summary>${sup === '—' ? 'Без поддержки' : esc(sup)} · сменить</summary>
+    <div class="chips">${SUPPORTS.map(s => `<button class="chip${sup === s ? ' on' : ''}" data-act="sup" data-v="${esc(s)}">${s === '—' ? 'без поддержки' : esc(s)}</button>`).join('')}</div></details>
     ${f.length ? `<div class="sheet">${f.map(([k, l, u]) => `<label>${l}${u ? ',' + u : ''}<input data-vent="${k}" value="${esc(v[k] || '')}" placeholder="${esc(pv[k] || '')}"${k === 'mode' ? '' : ' inputmode="decimal"'}></label>`).join('')}</div>` : ''}
     <p id="vline" class="muted">${esc(ventLine(sup, v, pv) || (f.length ? 'Параметры за сегодня не внесены' : ''))}</p></div>`;
 }
@@ -2134,19 +2150,17 @@ function renderNurse(cur) {
     <div class="blk" id="dzblk"><p class="h">Диурез <span class="src">итогом, не по часам</span></p>
       <div class="sheet"><label>Диурез, мл<input data-sheet="diuresis" inputmode="decimal" value="${esc(sh.diuresis ?? '')}" placeholder="${esc(ps.diuresis || '')}"></label>
         <label>В/в введено за сутки, мл<input data-sheet="ivFact" inputmode="decimal" value="${esc(sh.ivFact ?? '')}" placeholder="${esc(ps.ivFact || '')}"></label></div></div>
-    ${devBlockNurse(cur)}
-    ${printBlock(cur)}
-    ${logBlock(cur)}
-    <div class="blk" id="daily"><p class="h">Раз в сутки <span class="src">врач видит это в карточке</span></p>
-      <p class="muted">ЧСС, ЧД, SpO₂, АД, t° и кормление вносятся выше, по часам. Здесь — то, что пишут один раз за сутки.</p>
+    <div class="blk" id="daily"><details data-key="daily"${isOpenSec('daily', false)}><summary>Раз в сутки: масса, стул, апноэ…${(() => { const k = SHEET_FIELDS.filter(([x]) => !NURSE_HOURLY.includes(x) && String(sh[x] ?? '').trim()).length; return k ? ` · внесено ${k}` : ''; })()}</summary>
       <div class="sheet">${SHEET_FIELDS.filter(([k]) => !NURSE_HOURLY.includes(k)).map(([k, label, unit]) => `<label>${label}${unit ? ',' + unit.replace(/^ /, ' ') : ''}
         <input data-sheet="${k}" value="${esc(sh[k] || '')}" placeholder="${esc(ps[k] || '')}" ${['weight', 'apnea'].includes(k) ? 'inputmode="decimal"' : ''}></label>`).join('')}</div>
-      <p id="saved" class="muted">${nurseSummary(sh) ? 'Сохранено' : 'Серым — вчерашнее.'}</p></div>
-    <div class="blk"><p class="h">Печать листа медсестры</p>
-      <p class="muted">Лист в Word собирается сам: замеры по часам, диурез, строки «раз в сутки», катетеры и антибиотики — из отметок «Поставили / Убрали / Ввели». Ниже — строки бумажного бланка, которые нужно вписать руками, если они есть.</p>
+      <p id="saved" class="muted">${nurseSummary(sh) ? 'Сохранено' : 'Серым — вчерашнее.'}</p></details></div>
+    <div class="blk"><details data-key="nword"${isOpenSec('nword', false)}><summary>Лист медсестры в Word</summary>
       <details data-key="nx"${isOpenSec('nx', false)}><summary>Дополнительные строки бланка</summary>
         <div class="sheet">${NURSE_EXTRA.map(([k, l]) => `<label>${l}<input data-sheet="${k}" value="${esc(sh[k] || '')}" placeholder="${esc(auto[k] || ps[k] || '')}"></label>`).join('')}</div></details>
-      <div class="btns"><button class="primary" id="nursedl">Скачать лист медсестры</button></div><p id="nursemsg" class="muted"></p></div>`;
+      <div class="btns"><button class="ghost" id="nursedl">Скачать лист медсестры</button></div><p id="nursemsg" class="muted"></p></details></div>
+    ${devBlockNurse(cur)}
+    ${printBlock(cur)}
+    ${logBlock(cur)}`;
 }
 
 function renderShift() {
