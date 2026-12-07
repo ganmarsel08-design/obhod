@@ -1423,6 +1423,9 @@ const MILKS = [['Гр.молоко', 65, 1.3, 3.5, 7], ['Гр.молоко+об�
 const pn_n = (x) => { const v = parseFloat(String(x ?? '').replace(',', '.')); return isNaN(v) ? 0 : v; };
 const pn_f = (x, k = 1) => String(Math.round(x * 10 ** k) / 10 ** k).replace('.', ',');
 
+// Смофлипид 20% по схеме отделения: 1-е сутки 1,5 г/кг, далее +0,5 г/кг в сутки (до 3 г/кг).
+const fatByDay = (dol) => Math.min(3, 1.5 + 0.5 * (Math.max(1, Math.floor(pn_n(dol)) || 1) - 1));
+
 function pnCalc(o) {
   const kg = pn_n(o.weightG) / 1000, total = pn_n(o.total);
   if (!kg || !total) return null;
@@ -1436,7 +1439,9 @@ function pnCalc(o) {
   const entN = { kcal: m ? m[1] * q : 0, prot: m ? m[2] * q : 0, fat: m ? m[3] * q : 0, carb: m ? m[4] * q : 0 };
   if (ent > 0 && !m) notes.push('Не выбрано молоко или смесь — белок и жиры энтерального питания не учтены.');
   const par = (need, got, what) => { const x = pn_n(need) * kg - got; if (pn_n(need) && x < 0.5 * kg) { notes.push(`${what} парентерально не назначен: с энтеральным питанием почти покрыт (< 0,5 г/кг).`); return 0; } return Math.max(0, x); };
-  const aaG0 = par(o.aa, entN.prot, 'Белок'), fatG0 = par(o.fat, entN.fat, 'Жир');
+  const aaG0 = par(o.aa, entN.prot, 'Белок');
+  // Жиры: мл Смофлипида = масса × г/кг × 100 / 20 (молоко не вычитается). Доза не задана — по суткам жизни.
+  const fatKg = o.fat === undefined || o.fat === null || String(o.fat).trim() === '' ? fatByDay(o.dol) : pn_n(o.fat), fatG0 = fatKg * kg;
   ml.fat = fatG0 / PN.fat;
   if (fatG0 / kg / fatH > 0.15) warn.push('Скорость введения жиров больше 0,15 г/кг/час!');
   const mainMl = ivMl - drugs - ml.fat;
@@ -1948,7 +1953,8 @@ function xlTables(o) {
   }
   if (xm_n(c.drugs)) t.P28 = xm_n(c.drugs);
   if (xm_n(c.aa)) t.P69 = xm_n(c.aa);
-  if (xm_n(c.fat)) t.P70 = xm_n(c.fat);
+  // Жиры: Excel вычитает жир молока из потребности, а у нас Смофлипид = масса × доза × 100 / 20 — поэтому добавляем жир молока.
+  if (pn && !pn.error && kg) t.P70 = pn.ml.fat > 0 ? Math.round((pn.ml.fat * 0.2 + pn.ent.fat) / kg * 10000) / 10000 : 0;
   if ([22, 23, 24].includes(xm_n(c.fatHours))) t.P56 = xm_n(c.fatHours);
   // Кальций: в Excel потребность общая, энтеральный вычитается; у нас — 2 мл/кг парентерально всегда, поэтому добавляем энтеральный.
   const ca = c.ca === undefined || c.ca === '' ? 2 : xm_n(c.ca);
@@ -2577,13 +2583,13 @@ function planBlock(cur) {
 function calcBlock(cur) {
   const c = S.calc[cur.id] || {}, e = S.eps[epIdx(cur.id)] || cur, w = curWeight(e, S.days, todayISO()), dol = dayNow(e, todayISO());
   const f = [['total', 'Общий объём, мл/кг/сут'], ['enteral', 'Энтерально, мл/кг/сут'], ['drugs', 'Препараты и растворители, мл/сут'],
-    ['aa', 'Белок всего, г/кг'], ['fat', 'Жиры всего, г/кг'], ['fatHours', 'Жиры за, ч'], ['ca', 'Ca глюконат 10%, мл/кг'],
+    ['aa', 'Белок всего, г/кг'], ['fat', 'Смофлипид 20%, г/кг'], ['fatHours', 'Жиры за, ч'], ['ca', 'Ca глюконат 10%, мл/кг'],
     ['na', 'Na, ммоль/кг'], ['k', 'K, ммоль/кг'], ['mg', 'Mg, ммоль/кг'], ['gir', 'СУГ, мг/кг/мин (если нужна точно)']];
-  const ph = { ca: '2', fatHours: '24' };
+  const ph = { ca: '2', fatHours: '24', fat: String(fatByDay(dol)).replace('.', ',') };
   return `<div class="blk"><details data-key="calc"${isOpenSec('calc', false)}><summary>Расчёт инфузии и ПП</summary>
     <p class="muted">Основа — глюкоза 10%, остаток раствора заполняется ею. Кальций 2 мл/кг по умолчанию. Электролиты, кроме кальция, — с 4-х суток (сейчас ${dol}-е). Масса ${w ? w.g + ' г' : 'не указана'}, доступ ${isCentral(e) ? 'центральный' : 'периферический'}.</p>
  <label>Молоко / смесь<select data-calcs="milk">${MILKS.map(m => `<option${(c.milk || 'Гр.молоко') === m[0] ? ' selected' : ''}>${esc(m[0])}</option>`).join('')}</select></label>
-    <p class="muted">Белок и жиры — потребность всего; полученное с молоком вычитается, остальное — Аминовен 10% и Смофлипид 20%, как в Excel.</p>
+    <p class="muted">Белок — потребность всего, полученное с молоком вычитается, остальное — Аминовен 10%. Смофлипид 20% = масса × г/кг × 100 / 20; если не указать — по суткам: 1,5 г/кг, далее +0,5 (до 3).</p>
     <div class="sheet">${f.map(([k, l]) => `<label>${l}<input data-calc="${k}" inputmode="decimal" value="${esc(c[k] ?? '')}" placeholder="${ph[k] || ''}"></label>`).join('')}</div>
     <label class="imr"><input type="checkbox" data-calcb="glu40"${c.glu40 ? ' checked' : ''}><span>Добавить глюкозу 40% до заданной СУГ (гипогликемия)</span></label>
     <label class="imr"><input type="checkbox" data-calcb="lytes"${c.lytes ? ' checked' : ''}><span>Электролиты раньше 4-х суток</span></label>
