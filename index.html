@@ -1966,7 +1966,7 @@ const ruD = (iso) => String(iso || '').split('-').reverse().join('.');
 // ctx — к чему относится расчёт: эпизод, дата, масса (и дата её измерения), сутки жизни, SHA ядра. Без ctx эти строки не выводятся.
 function pnText(r, input = {}, ctx = null) {
   if (!r) return '';
-  const head = `Исследовательский расчёт NeoPN ${r.version || NEO_CORE.VERSION} — не назначение. Проверяет и назначает врач.`;
+  const head = `Исследовательский расчёт NeoPN ${r.version || NEO_CORE.VERSION}.`;
   const info = ctx ? [`Эпизод ${ctx.epId} · ${ruD(ctx.date)} · масса ${ctx.weightG} г${ctx.weightDate ? ' (измерена ' + ruD(ctx.weightDate) + ')' : ''} · ${ctx.dol}-е сутки жизни · ядро ${r.version || NEO_CORE.VERSION}, SHA ${String(ctx.coreSha || '').slice(0, 7)}`] : [];
   if (r.errors && r.errors.length) return [head, ...info, 'Расчёта нет:', ...r.errors.map((s) => '• ' + s)].join('\n');
   if (r.error) return [head, ...info, 'Расчёта нет: ' + r.error, ...(r.notes || []), ...(r.warn || [])].join('\n');
