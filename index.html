@@ -1404,90 +1404,661 @@ function makeLog({ epId, by, what, now }) {
 }
 const logFor = (logs, epId) => (logs || []).filter(x => x.epId === epId).sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
 
-// Расчёт парентерального питания по схеме отделения (логика — как в Excel-программе ОИТ, лист TABLES):
-// основа — глюкоза 10%, Аминовен 10%, Смофлипид 20% отдельно, кальция глюконат 10% всегда (мл/кг),
-// электролиты (кроме кальция) — с 4-х суток жизни, глюкоза 40% — только если врач включил (гипогликемия).
-// Константы растворов и осмолярности — из справочника той же таблицы.
-const PN = {
-  g10: 0.1, g40: 0.4, aa: 0.1, fat: 0.2,          // г/мл
-  caMg: 9.3,                                      // мг Ca в 1 мл Ca глюконата 10%
-  na: 1.711, k: 0.537, mg: 1.01,                  // ммоль/мл: NaCl 10%, KCl 4%, MgSO₄ 25%
-  osm: { aa: 885, ca: 680, na: 3418, k: 1074, mg: 4065 }, // мОсм/л растворов
-  kcal: { glu: 3.4, aa: 4, fatMl: 2 },
+const __neo = {}; const __neoReq = (p) => { const m = __neo[p.replace(/^\.\//, '').replace(/\.js$/, '')]; if (!m) throw new Error('NeoPN: нет модуля ' + p); return m; };
+__neo["rules"] = (() => { const module = { exports: {} }; (function (module, require) {
+'use strict';
+// Правила расчёта. ВСЕ медицинские числа и таблицы — только здесь, у каждого есть источник и статус.
+// Статусы: 'department' — сообщено врачом отделения (Ислам М.И.), 'excel' — перенесено из Excel-программы отделения (2006),
+// 'kp185' — клинический протокол МЗ РК №185 от 28.07.2023 «Парентеральное питание новорожденных»; 'label-us' — справочно, инструкция США.
+// Ни одна концентрация не сверена с инструкцией конкретного зарегистрированного препарата (см. products).
+const RULES = {
+  version: '1.1.0',
+  checked: '2026-12-09',
+  validation: { status: 'research', text: 'Исследовательская версия: независимая проверка врача и фармацевта и местное согласование не завершены.' },
+  // Локальная схема ОРИТН — не менять без решения врача отделения.
+  scheme: {
+    start: { aa: 1.5, fat: 1.5 },       // г/кг в 1-е сутки (department)
+    step: { aa: 0.5, fat: 0.5 },        // прибавка г/кг в сутки (department)
+    ceil: { aa: 4, fat: 3.5 },          // потолок г/кг (department)
+    minAaParenteral: 0.5,               // остаток белка после молока < 0,5 г/кг — не назначать (excel)
+    caMlKg: 2,                          // Ca глюконат 10%, мл/кг всегда (department)
+    lytesFromDay: 4,                    // Na/K/Mg с 4-х суток жизни (department)
+    mainHours: 24,                      // основной раствор — 24 ч без остановки (excel)
+    feedEveryH: 3, feedsPerDay: 8, feedStart: '09:00',   // график кормления (department)
+  },
+  girToleranceMgKgMin: 0.005,           // допуск расхождения целевой и фактической СУГ; больше — блокировка, пока врач не подтвердит
+  // Осмолярность носителей: нижняя оценка идеализирована и не подтверждает совместимость. Глюкоза: г/100 мл × 10 × 1000 / молярная масса (безводная 180,16 → ~555; моногидрат 198,17 → ~505, форму препарата не угадываем — берём меньшее).
+  osmEstimate: { glucoseMolarMassG: { anhydrous: 180.16, monohydrate: 198.17 }, contradictionTol: 0.05 },
+  print: { relTol: 0.05, maxDigits: 4, note: 'допуск округления для печати не подтверждён возможностями приготовления и введения — задан условно' },
+  fatRateMaxGKgH: 0.15,                 // г/кг/ч — скорость жиров (excel)
+  atomic: { k: 39.098, na: 22.99, ca: 40.078, mg: 24.305, cl: 35.45 },   // г/моль — пересчёт мг молока в ммоль (значения прежние)
+  peripheral: { glucoseMaxPct: 12.5, osmMax: 900 },     // глюкоза > 12,5% или осмолярность ≥ 900 мОсм/л — центральный катетер (КП РК №185 от 28.07.2023, п. 2.6.4: периферически < 900) (kp185/excel; граница osm требует сверки)
+  labelLimits: { smofMaxGKgDay: 3, smofNeonatalRateGKgH: 0.125, aminovenInfantPretermGKgDay: 2.5, aminovenMaxRateGKgH: 0.1 },
+  // R29: расхождения локальной схемы с опубликованными инструкциями РК. Источник — независимое ревью 4620e20; по первоисточнику Claude не сверял. Схема отделения не менялась.
+  labelDiscrepancies: [
+    { key: 'smofDose', product: 'Смофлипид 20%', reg: 'РК-ЛС-5 №021591', label: 'максимум 3 г/кг/сут', local: 'потолок 3,5 г/кг/сут', status: 'needs-agreement' },
+    { key: 'smofRate', product: 'Смофлипид 20%', reg: 'РК-ЛС-5 №021591', label: 'новорождённым не более 0,125 г/кг/ч', local: 'до 0,15 г/кг/ч (excel)', status: 'needs-agreement' },
+    { key: 'aaPreterm', product: 'Аминовен Инфант 10%', reg: 'опубликованная инструкция', label: 'недоношенным максимум 2,5 г/кг/сут', local: 'потолок 4 г/кг/сут', status: 'needs-agreement' },
+    { key: 'aaRate', product: 'Аминовен Инфант 10%', reg: 'https://tab.103.kz/aminoven-infant-instruktsiya/ — «Режим дозирования» (по ревью; страница Claude не открылась)', label: 'максимальная скорость 0,1 г/кг/ч', local: 'основной раствор 24 ч: при 4 г/кг ≈0,167 г/кг/ч', status: 'needs-agreement' } ],
+  labelNote: 'Расхождения требуют согласования отделением и подтверждения актуальных инструкций фармацевтом.',    // Смофлипид, справочно (label-us); локальная схема допускает до 3,5 — показывается как расхождение
+  // Нормы КП РК №185 — ПАРЕНТЕРАЛЬНАЯ часть (не суммарное поступление): подсказки и расхождения, ничего не блокируют.
+  kp185: {
+    aaGKg: { term: [1.5, 3], preDay1: [1.5, 3.5], pre: [2.5, 3.5] },
+    fatMaxGKg: 4,
+    // Табл. 3, жидкость фазы I (1–5 сутки), мл/кг/сут [мин, макс]; строки: доношенные, >1500 г, 1000–1500 г, <1000 г.
+    phase1Fluid: [[[40, 60], [50, 70], [60, 80], [60, 100], [100, 140]], [[60, 80], [80, 100], [100, 120], [120, 140], [140, 160]],
+      [[70, 90], [90, 110], [110, 130], [130, 150], [160, 180]], [[80, 100], [100, 120], [120, 140], [140, 160], [160, 180]]],
+  },
+  // Допустимые диапазоны ввода: [мин, макс], gt — строго больше минимума.
+  input: { weightG: [250, 10000], total: [1, 300], dol: [1, 120], enteralMl: [0, 5000], drugs: [0, 2000], aa: [0, 10], fat: [0, 10], ca: [0, 20],
+    na: [0, 20], k: [0, 10], mg: [0, 5], p: [0, 10], gir: [0, 30], mlOverride: [0, 2000], feedStart: [0, 23],
+    infRate: [0, 100], infHours: [0, 24], infStart: [0, 24], infGlucose: [0, 100], infIon: [0, 5], infOsm: [0, 6000],   // инфузии: мл/ч, ч (не больше суток), ч от начала суток, %, ммоль/мл (технические границы ввода)
+    fatHours: [0.5, 24], ga: [20, 45], birthWeightG: [250, 10000] },
+  // Растворы
+  sol: {
+    g10: 0.1, g40: 0.4, aa: 0.1, fat: 0.2,              // г/мл
+    caMgPerMl: 9.3,                                      // мг Ca в 1 мл Ca глюконата 10%
+    caMmolPerMl: 0.2321,                                 // ммоль Ca в 1 мл (9,3 мг / 40,08)
+    na: 1.711, k: 0.537, mg: 1.01,                       // ммоль/мл: NaCl 10%, KCl 4%, MgSO4 25%
+    osm: { aa: 885, ca: 680, na: 3418, k: 1074, mg: 2030 },   // мОсм/л. Mg: решение врача 2026-12-09 — расчётное (2 иона × 1,01 ммоль/мл); в Excel 4065, см. osmMgExcel
+    pct: { g10: 10, g40: 40, aa: 10, fat: 20, ca: 10, na: 10, k: 4, mg: 25 },   // % растворов для бланка (названия препаратов; см. products)
+    glucoseMolarMass: 180,                               // г/моль — только для осмолярности основного раствора (значение прежнее; не смешивать с osmEstimate)
+    atomicMg: { ca: 40.08, mg: 24.305 },                 // мг/ммоль (атомные массы) — для пересчёта ммоль в мг на бланке
+    osmMgTheory: 2030,                                   // 2 иона × 1,01 ммоль/мл × 1000 — принято врачом как рабочее значение
+    osmMgExcel: 4065,                                    // значение из Excel, для сравнения; в листке-вкладыше осмолярность не указана
+    kcal: { glu: 3.4, aa: 4, fatMl: 2 },                 // ккал/г, ккал/г, ккал/мл Смофлипида (2 — подтверждено врачом отделения 2026-12-09)
+  },
 };
-// Состав молока и смесей на 100 мл: ккал, белок, жиры, углеводы — из справочника Excel-программы.
+// Реестр препаратов: что именно считаем, откуда число, чем подтверждено. Инструкции препаратов не сверены ни по одной позиции.
+RULES.products = {
+  g10: { name: 'Глюкоза 10%', value: '0,1 г/мл', source: 'процент раствора', status: 'excel' },
+  g40: { name: 'Глюкоза 40%', value: '0,4 г/мл', source: 'процент раствора', status: 'excel' },
+  aa: { name: 'Аминовен 10%', value: '0,1 г/мл; 885 мОсм/л', source: 'Excel отделения', status: 'excel' },
+  fat: { name: 'Смофлипид 20%', value: '0,2 г/мл; 2 ккал/мл', source: 'врач отделения, 2026-12-09', status: 'department' },
+  ca: { name: 'Ca глюконат 10%', value: '9,3 мг Ca/мл; 680 мОсм/л', source: 'Excel отделения', status: 'excel' },
+  na: { name: 'NaCl 10%', value: '1,711 ммоль/мл; 3418 мОсм/л', source: 'врач отделения (10%), 2026-12-09; числа — Excel', status: 'department' },
+  k: { name: 'KCl 4%', value: '0,537 ммоль/мл; 1074 мОсм/л', source: 'Excel отделения', status: 'excel' },
+  mg: { name: 'MgSO₄ 25%', value: '1,01 ммоль/мл; 2030 мОсм/л (расчётное; в Excel 4065)', source: 'врач отделения (25%), 2026-12-09; осмолярность — расчётная по решению врача, листком не подтверждена', status: 'department' },
+  p: { name: 'Фосфат', value: 'не задан', source: 'нет', status: 'unconfirmed' },
+};
+// Номинальные концентрации подтверждены перечнем препаратов ОРИТН Жамбыл и фотографиями (2026-12-09). Это НЕ верификация инструкции производителя:
+// элементарный Ca, осмолярность, вспомогательные вещества и точность дозирования подтверждаются отдельно. `status` из-за этого не меняется.
+const CONC = { source: 'перечень препаратов и изделий ОРИТН, 2026-12-09', instructionVerified: false, toConfirm: ['элементарный Ca на мл', 'осмолярность', 'вспомогательные вещества', 'точность дозирования'] };
+Object.assign(RULES.products.g10, { nominal: 'Глюкоза 10%, 200 мл', concentration: { ...CONC } });
+Object.assign(RULES.products.g40, { nominal: 'Глюкоза 40%, 5 мл', concentration: { ...CONC } });
+Object.assign(RULES.products.aa, { nominal: 'Аминовен Инфант 10%, 100 мл', concentration: { ...CONC } });
+Object.assign(RULES.products.fat, { nominal: 'Смофлипид 20%, 100 мл', concentration: { ...CONC } });
+Object.assign(RULES.products.na, { nominal: 'NaCl 10%, 200 мл (фото флакона; аптечное изготовление, в перечне закупок позиции нет, в перечне только NaCl 0,9%)', concentration: { ...CONC, source: CONC.source + ' + фото флакона' } });
+Object.assign(RULES.products.k, { nominal: 'KCl 40 мг/мл, 10 мл', concentration: { ...CONC } });
+Object.assign(RULES.products.ca, { nominal: 'Ca глюконат 10%, 10 мл', concentration: { ...CONC } });
+Object.assign(RULES.products.mg, { nominal: 'MgSO₄ 25%, 5 мл', concentration: { ...CONC,
+  source: CONC.source + ' + фото коробки и листка-вкладыша (АО «Химфарм», Шымкент; РК-ЛС-5 №014343)',
+  leafletSeen: true,
+  composition: '5 мл содержат магния сульфата гептагидрата 1,25 г (≈5,07 ммоль, ≈1,014 ммоль/мл Mg); вспомогательные: 0,1 М HCl или NaOH до pH 5,5–7,0, вода для инъекций',
+  leafletPediatric: 'дефицит Mg: 100 мг/кг (0,4 мл/кг 25% или 0,4 ммоль/кг) однократно, повтор через 12 ч при необходимости; судороги: 20–40 мг/кг (0,08–0,16 мл/кг 25%) каждые 4–6 ч. Это показания листка, не схема ПП ОРИТН',
+  osmolarityInLeaflet: false,
+  osmNote: 'в листке не указана; принято расчётное ≈2030 (решение врача 2026-12-09), в Excel 4065',
+  toConfirm: ['осмолярность', 'точность дозирования'] } });
+RULES.products.p.concentration = { source: CONC.source, confirmed: false, instructionVerified: false, note: 'фосфата или глицерофосфата в перечне нет' };
+// Дорожная карта: позиции есть в отделении, но в расчёт НЕ входят. Автоматического назначения витаминов нет до проверки инструкций и совместимости.
+RULES.roadmap = [
+  { item: 'Виталипид Н детский, 10 мл', state: 'не рассчитывается', needs: 'инструкция, совместимость, доза и способ введения (в смесь или в эмульсию)' },
+  { item: 'Вода для инъекций', state: 'используется как «вода» в основном растворе', needs: 'подтвердить объём и тип упаковки' },
+  { item: 'Светозащитные системы с фильтром 1,2 мкм (липиды) и 0,2 мкм', state: 'не моделируются', needs: 'правила применения и учёт объёма системы (7,2 мл заполнение)' },
+  { item: 'Инфузионные мешки 250 мл', state: 'не моделируются', needs: 'правила приготовления смеси и срок хранения' },
+];
+// Состав молока на 100 мл: [название, ккал, белок, жир, углеводы] — справочник Excel отделения (excel).
 const MILKS = [['Гр.молоко', 65, 1.3, 3.5, 7], ['Гр.молоко+обогатитель', 71, 2, 3.5, 9.2], ['Nutrilon Пре 0', 79, 2.6, 3.9, 8.4],
   ['PRE NAN', 80, 2.3, 4.2, 8.6], ['FrisoPRE', 80, 2.2, 4.3, 8.2], ['Humana PRE', 65, 1.4, 3.1, 7.8], ['Nutrilon Безлакт', 66, 1.3, 3.5, 7.3],
   ['Малютка', 68, 1.4, 3.5, 7.7], ['Nutrilon 1', 65, 1.3, 3.4, 7.4], ['NAN 1', 67, 1.3, 3.6, 7.5], ['FrisoLAC 1', 66, 1.4, 3.5, 7.3],
   ['Nutrilon Леч. Аллер.', 66, 1.8, 3.5, 6.8]];
-const pn_n = (x) => { const v = parseFloat(String(x ?? '').replace(',', '.')); return isNaN(v) ? 0 : v; };
-const pn_f = (x, k = 1) => String(Math.round(x * 10 ** k) / 10 ** k).replace('.', ',');
+// Электролиты молока и смесей, мг на 100 мл: K, Na, Ca, Mg, PO4, Cl. Источник — Excel отделения (TABLES!CD4:DF19), не сверено с этикетками (status excel).
+// Используются только для раздельного учёта «энтерально / парентерально / всего»; дозы парентеральных растворов на них НЕ уменьшаются (схема отделения).
+const MILK_IONS = { 'Гр.молоко': [51, 16, 33, 4, 15, 57], 'Гр.молоко+обогатитель': [61, 26, 93, 9, 50, 63], 'Nutrilon Пре 0': [80, 70, 100, 8, 56, 85], 'PRE NAN': [96, 34, 99, 8.3, 54, 51],
+  'FrisoPRE': [81, 31, 100, 7.8, 55, 51], 'Humana PRE': [69, 20, 59, 4.9, 33, 45], 'Nutrilon Безлакт': [65, 17, 55, 5.1, 30, 41], 'Малютка': [66, 26, 56, 6.8, 35, 35],
+  'Nutrilon 1': [65, 17, 47, 5.1, 26, 42], 'NAN 1': [68, 17, 43, 5.7, 24, 47], 'FrisoLAC 1': [65, 20, 50, 6, 30, 42], 'Nutrilon Леч. Аллер.': [65, 18, 50, 5, 28, 42] };
+module.exports = { RULES, MILKS, MILK_IONS };
 
-// Схема отделения по суткам жизни: 1-е сутки 1,5 г/кг, далее +0,5 г/кг в сутки. Потолок: жиры 3,5, белок 4 г/кг.
-const pn_byDay = (dol, max) => Math.min(max, 1.5 + 0.5 * (Math.max(1, Math.floor(pn_n(dol)) || 1) - 1));
-const fatByDay = (dol) => pn_byDay(dol, 3.5), aaByDay = (dol) => pn_byDay(dol, 4);
-const pn_empty = (x) => x === undefined || x === null || String(x).trim() === '';
-
-function pnCalc(o) {
-  const kg = pn_n(o.weightG) / 1000, total = pn_n(o.total);
-  if (!kg || !total) return null;
-  const warn = [], notes = [], ml = { g10: 0, g40: 0, w: 0, aa: 0, ca: 0, na: 0, k: 0, mg: 0, fat: 0 };
-  const perDay = total * kg, ent = pn_n(o.enteralMl), drugs = pn_n(o.drugs);
-  const ivMl = Math.max(0, perDay - ent);
-  if (ent > perDay) warn.push('Объём энтерального питания больше заданной потребности в жидкости.');
-  const fatH = pn_n(o.fatHours) || 24;
-  // Как в Excel: потребность в белке и жирах — всего; парентерально = потребность − полученное энтерально; < 0,5 г/кг — не назначается.
-  const m = MILKS.find(x => x[0] === o.milk), q = ent / 100;
-  const entN = { kcal: m ? m[1] * q : 0, prot: m ? m[2] * q : 0, fat: m ? m[3] * q : 0, carb: m ? m[4] * q : 0 };
-  if (ent > 0 && !m) notes.push('Не выбрано молоко или смесь — белок и жиры энтерального питания не учтены.');
-  const par = (need, got, what) => { const x = pn_n(need) * kg - got; if (pn_n(need) && x < 0.5 * kg) { notes.push(`${what} парентерально не назначен: с энтеральным питанием почти покрыт (< 0,5 г/кг).`); return 0; } return Math.max(0, x); };
-  const aaKg = pn_empty(o.aa) ? aaByDay(o.dol) : pn_n(o.aa), aaG0 = par(aaKg, entN.prot, 'Белок');
-  // Жиры: мл Смофлипида = масса × г/кг × 100 / 20 (молоко не вычитается). Доза не задана — по суткам жизни.
-  const fatKg = pn_empty(o.fat) ? fatByDay(o.dol) : pn_n(o.fat), fatG0 = fatKg * kg;
-  ml.fat = fatG0 / PN.fat;
-  if (fatG0 / kg / fatH > 0.15) warn.push('Скорость введения жиров больше 0,15 г/кг/час!');
-  const mainMl = ivMl - drugs - ml.fat;
-  ml.aa = aaG0 / PN.aa;
-  ml.ca = pn_n(o.ca) * kg;
-  const early = (o.dol || 0) <= 3 && !o.lytes;
-  if (early && (pn_n(o.na) || pn_n(o.k) || pn_n(o.mg))) notes.push('Электролиты не добавлены: 1–3-и сутки жизни (кроме кальция).');
-  if (!early) { ml.na = pn_n(o.na) * kg / PN.na; ml.k = pn_n(o.k) * kg / PN.k; ml.mg = pn_n(o.mg) * kg / PN.mg; }
-  const rest = mainMl - ml.aa - ml.ca - ml.na - ml.k - ml.mg;
-  const base = { kg, aaKg, fatKg, perDay, ent: entN, entMl: ent, drugs, ivMl, mainMl, ml, warn, notes, fatHours: fatH };
-  if (mainMl <= 0 || rest < 0) return { ...base, error: 'Компоненты не помещаются в объём основного раствора — уменьшите потребности или увеличьте объём.' };
-  const gir = pn_n(o.gir), use10 = o.glu10 !== false;
-  if (!gir) { if (use10) ml.g10 = rest; else ml.w = rest; }
-  else {
-    const G = gir * kg * 1440 / 1000;
-    if (use10 && G <= PN.g10 * rest) { ml.g10 = G / PN.g10; ml.w = rest - ml.g10; }
-    else if (use10 && o.glu40) {
-      ml.g40 = (G - PN.g10 * rest) / (PN.g40 - PN.g10); ml.g10 = rest - ml.g40;
-      if (ml.g10 < 0) return { ...base, error: 'Заданная скорость глюкозы недостижима в этом объёме.' };
-    } else if (use10) { ml.g10 = rest; notes.push('Заданная скорость глюкозы недостижима на глюкозе 10% без 40%.'); }
-    else { ml.g40 = G / PN.g40; ml.w = rest - ml.g40; if (ml.w < 0) return { ...base, error: 'Заданная скорость глюкозы недостижима в этом объёме.' }; }
+})(module, __neoReq); return module.exports; })();
+__neo["gir-timeline"] = (() => { const module = { exports: {} }; (function (module, require) {
+'use strict';
+// Research-only arithmetic. No clinical thresholds or product assumptions.
+// Inputs: kg, mL/h, glucose g/100 mL, hours from start of a 24-hour window.
+// Constant rates, half-open intervals [start, end). Missing data => null.
+function girTimeline(weightKg, infusions) {
+  if (!Number.isFinite(weightKg) || weightKg <= 0 || !Array.isArray(infusions)) return null;
+  const points = new Set([0, 24]), rows = [];
+  for (const row of infusions) {
+    if (!row || typeof row !== 'object' || Array.isArray(row)) return null;
+    const {rate, glucose, start, hours} = row;
+    if (![rate, glucose, start, hours].every(Number.isFinite) ||
+        rate < 0 || glucose < 0 || glucose > 100 || start < 0 ||
+        hours < 0 || start + hours > 24 || (rate > 0 && hours === 0)) return null;
+    const end = start + hours;
+    if (hours > 0 && end <= start) return null;
+    const gir = rate * glucose * 10 / (weightKg * 60);
+    if (!Number.isFinite(gir)) return null;
+    points.add(start); points.add(end);
+    rows.push({start, end, gir});
   }
-  const gG = ml.g10 * PN.g10 + ml.g40 * PN.g40, aaG = ml.aa * PN.aa;
-  const osmTotal = gG / 180 * 1000 + ml.aa * PN.osm.aa / 1000 + ml.ca * PN.osm.ca / 1000 + ml.na * PN.osm.na / 1000 + ml.k * PN.osm.k / 1000 + ml.mg * PN.osm.mg / 1000;
-  const osm = osmTotal / mainMl * 1000, conc = gG / mainMl * 100;
-  if (!o.central && conc > 12.5) warn.push('Концентрация глюкозы > 12,5% — нужен центральный катетер!');
-  if (!o.central && osm > 900) warn.push('Высокая осмолярность раствора — желательно центральный катетер!');
-  const kcal = gG * PN.kcal.glu + aaG * PN.kcal.aa + ml.fat * PN.kcal.fatMl;
-  return { ...base, gG, aaG, fatG: ml.fat * PN.fat, gir: gG * 1000 / kg / 1440, conc, osm, kcalKg: kcal / kg,
-    npc: aaG ? (gG * PN.kcal.glu + ml.fat * PN.kcal.fatMl) / aaG : null,
-    total: { prot: (aaG + entN.prot) / kg, fat: (ml.fat * PN.fat + entN.fat) / kg, carb: (gG + entN.carb) / kg, kcal: (kcal + entN.kcal) / kg }, rateMain: mainMl / 24, rateFat: ml.fat / fatH, caMgKg: ml.ca * PN.caMg / kg };
+  const times = [...points].sort((a,b)=>a-b), segments = [];
+  let peak = 0, area = 0;
+  for (let i=1; i<times.length; i++) {
+    const start=times[i-1], end=times[i];
+    const gir=rows.reduce((sum,r)=>sum+(r.start<=start && r.end>=end ? r.gir : 0),0);
+    area += gir*(end-start);
+    peak = Math.max(peak,gir);
+    segments.push({start,end,gir});
+  }
+  if (!Number.isFinite(area) || !Number.isFinite(peak)) return null;
+  return {peak, average:area/24, segments};
+}
+module.exports={girTimeline};
+
+})(module, __neoReq); return module.exports; })();
+__neo["core"] = (() => { const module = { exports: {} }; (function (module, require) {
+'use strict';
+// NeoPN Pro — расчёт парентерального питания по схеме ОРИТН. Вспомогательный инструмент: результат проверяет и назначает врач.
+// Числа правил — только в rules.js.
+const { RULES, MILKS, MILK_IONS } = require('./rules');
+const { girTimeline } = require('./gir-timeline');
+const VERSION = '1.1.0';
+const S = RULES.sol, SC = RULES.scheme, EPS = 1e-9;
+const day = (dol) => Math.max(1, Math.floor(Number(dol)) || 1);
+const byDay = (dol, k) => Math.min(SC.ceil[k], SC.start[k] + SC.step[k] * (day(dol) - 1));
+const aaByDay = (dol) => byDay(dol, 'aa'), fatByDay = (dol) => byDay(dol, 'fat');
+const needsCentral = ({ conc, osm }) => conc > RULES.peripheral.glucoseMaxPct + EPS || osm >= RULES.peripheral.osmMax - EPS;
+
+function phaseIFluid({ birthWeight, ga, dayOfLife }) {
+  if (!Number.isFinite(birthWeight) || birthWeight <= 0 || !Number.isFinite(ga) || ga < 20 || ga > 45 || !Number.isInteger(dayOfLife) || dayOfLife < 1 || dayOfLife > 5) return null;
+  return RULES.kp185.phase1Fluid[ga >= 37 ? 0 : birthWeight > 1500 ? 1 : birthWeight >= 1000 ? 2 : 3][dayOfLife - 1].slice();
+}
+const range = (v, [lo, hi]) => ({ range: [lo, hi], value: v, status: v < lo - EPS ? 'low' : v > hi + EPS ? 'high' : 'ok' });
+const f1 = (x) => String(Math.round(x * 10) / 10).replace('.', ',');
+const finiteDeep = (x) => typeof x === 'number' ? Number.isFinite(x) : x && typeof x === 'object' ? Object.values(x).every(finiteDeep) : true;
+const isRec = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+// Строгий разбор числа: пусто ('' / undefined) = не задано; null, булево, 0x, 8e2, Infinity — ошибка.
+function parse(v, key, label, errors, missing, { req = false, int = false, gt = false } = {}) {
+  if (v === undefined || (typeof v === 'string' && v.trim() === '')) { if (req) missing.push(label + ': обязательное поле'); return undefined; }
+  let x;
+  if (typeof v === 'number' && Number.isFinite(v)) x = v;
+  else if (typeof v === 'string' && /^(\d+([.,]\d*)?|[.,]\d+)$/.test(v.trim())) x = Number(v.trim().replace(',', '.'));
+  else { errors.push(label + ': некорректное значение'); return undefined; }
+  const [lo, hi] = RULES.input[key] || [0, Infinity];
+  if (x < lo || x > hi || (gt && x <= lo)) { errors.push(`${label}: допустимо ${lo}–${hi}`); return undefined; }
+  if (int && !Number.isInteger(x)) { errors.push(label + ': целое число'); return undefined; }
+  return x;
 }
 
-const PN_NAMES = [['g10', 'Глюкоза 10%'], ['g40', 'Глюкоза 40%'], ['aa', 'Аминовен 10%'], ['ca', 'Кальция глюконат 10%'], ['na', 'NaCl 10%'], ['k', 'KCl 4%'], ['mg', 'Магния сульфат 25%'], ['w', 'Вода для инъекций']];
-function pnText(r) {
+function calculate(o) {
+  const fail = (errors, extra = {}) => ({ version: VERSION, rules: RULES.version, errors, clinicalReady: false, ready: false, ...extra });
+  if (!isRec(o)) return fail(['Некорректный объект расчёта.']);
+  const errors = [], missing = [];
+  const P = (k, label, opt) => parse(o[k], k, label, errors, missing, opt);
+  const weightG = P('weightG', 'Масса, г', { req: true }), total = P('total', 'Жидкость, мл/кг/сут', { req: true }), dol0 = P('dol', 'Сутки жизни', { req: true, int: true });
+  const ent = P('enteralMl', 'Энтерально, мл') ?? 0, drugsLegacy = P('drugs', 'Препараты и растворители, мл') ?? 0;
+  const aaIn = P('aa', 'Аминовен, г/кг'), fatIn = P('fat', 'Смофлипид, г/кг'), caIn = P('ca', 'Ca глюконат, мл/кг');
+  const naIn = P('na', 'NaCl, ммоль/кг') ?? 0, kIn = P('k', 'KCl, ммоль/кг') ?? 0, mgIn = P('mg', 'Mg, ммоль/кг') ?? 0, pIn = P('p', 'Фосфат, ммоль/кг') ?? 0;
+  const MANUAL = { aa: 'mlAa', fat: 'mlFat', ca: 'mlCa', na: 'mlNa', k: 'mlK', mg: 'mlMg' }, MLAB = { aa: 'Аминовен', fat: 'Смофлипид', ca: 'Ca глюконат', na: 'NaCl', k: 'KCl', mg: 'MgSO₄' }, mlIn = {};
+  for (const [k, key] of Object.entries(MANUAL)) { const v = parse(o[key], 'mlOverride', MLAB[k] + ', мл (вручную)', errors, missing); if (v !== undefined) mlIn[k] = v; }
+  const feedStart = P('feedStart', 'Начало кормления, ч', { int: true }) ?? Number(String(SC.feedStart).split(':')[0]);
+  const gir = P('gir', 'Целевая СУГ') ?? 0, fatH = P('fatHours', 'Часов инфузии жиров') ?? 24, ga = P('ga', 'Гестация, нед'), bw = P('birthWeightG', 'Масса при рождении, г');
+  for (const k of ['glu40', 'lytes', 'glu10', 'girAccept']) if (o[k] !== undefined && typeof o[k] !== 'boolean') errors.push(k + ': ожидается да/нет');
+  const access = o.access ?? 'unknown';
+  if (!['peripheral', 'central', 'unknown'].includes(access)) errors.push('Неизвестный тип венозного доступа.');
+  const milkName = o.milk === undefined || o.milk === '' ? null : o.milk, m = milkName ? MILKS.find((x) => x[0] === milkName) : null;
+  if (milkName && !m) errors.push('Неизвестное молоко или смесь: ' + milkName);
+  // Инфузии (препараты с глюкозой и электролитами в растворителе). Необязательны.
+  let infRows = [];
+  if (o.infusions !== undefined) {
+    if (!Array.isArray(o.infusions) || !o.infusions.every(isRec)) errors.push('Инфузии: нужен массив записей.');
+    else infRows = o.infusions.map((r, i) => {
+      const L = (t) => `Инфузия ${i + 1} — ${t}`, e = (k, key, t, opt) => parse(r[k], key, L(t), errors, missing, opt);
+      const rate = e('rate', 'infRate', 'скорость, мл/ч', { req: true }), hours = e('hours', 'infHours', 'часов', { req: true }), glucose = e('glucose', 'infGlucose', 'глюкоза, %'), start = e('start', 'infStart', 'старт, ч'), cl = e('cl', 'infIon', 'Cl, ммоль/мл'), osm = e('osm', 'infOsm', 'осмолярность, мОсм/л');
+      if (rate > 0 && !(hours > 0)) errors.push(L('скорость > 0 при нулевом времени'));
+      if (start !== undefined && r.start === null) errors.push(L('старт: некорректное значение'));
+      const comp = { glucose, na: e('na', 'infIon', 'Na, ммоль/мл'), k: e('k', 'infIon', 'K, ммоль/мл'), ca: e('ca', 'infIon', 'Ca, ммоль/мл'), mg: e('mg', 'infIon', 'Mg, ммоль/мл') };
+      // Неизвестный состав не считается нулевым: пустое поле — блокировка (впишите 0, если компонента нет).
+      const unknown = Object.keys(comp).filter((k) => comp[k] === undefined);
+      for (const k of unknown) comp[k] = 0;
+      // Cl и осмолярность — отдельно: неизвестные не блокируют, но помечаются неполными (хлор не выводится из натрия).
+      return { name: r.name || 'Инфузия ' + (i + 1), rate: rate ?? 0, hours: hours ?? 0, start, ...comp, unknown, cl: cl ?? 0, clKnown: cl !== undefined, osm, osmKnown: osm !== undefined };
+    });
+  }
+  infRows.forEach((r, i) => { if (o.infusions[i] && o.infusions[i].start === null && !errors.some((x) => x.startsWith(`Инфузия ${i + 1} — старт`))) errors.push(`Инфузия ${i + 1} — старт: некорректное значение`); });
+  if (errors.length) return fail(errors);
+  if (missing.length) return fail(missing, { missing: true });
+  const withStart = infRows.filter((r) => r.start !== undefined).length;
+  if (withStart && withStart !== infRows.length) return fail(['Расписание: старт должен быть задан у всех инфузий или ни у одной.']);
+  if (infRows.some((r) => r.start !== undefined && r.start + r.hours > 24 + EPS)) return fail(['Расписание: инфузия выходит за пределы суток.']);
+
+  const kg = weightG / 1000, dol = day(dol0), perDay = total * kg, ivMl = Math.max(0, perDay - ent), q = ent / 100;
+  const warn = [], notes = [], blocks = [], ml = { g10: 0, g40: 0, w: 0, aa: 0, ca: 0, na: 0, k: 0, mg: 0, fat: 0 };
+  const inf = infRows.map((r) => ({ ...r, volume: r.rate * r.hours, grams: r.rate * r.hours * r.glucose / 100, girActive: r.rate * r.glucose * 10 / (kg * 60) }));
+  const drugs = drugsLegacy + inf.reduce((s, r) => s + r.volume, 0), medG = inf.reduce((s, r) => s + r.grams, 0);
+  // R09: окно отделения начинается в SC.feedStart; кормления до начала кормления нулевые, объём делится на оставшиеся.
+  const winStart = Number(String(SC.feedStart).split(':')[0]), feedOff = (feedStart - winStart + 24) % 24;
+  const firstFeed = Math.min(SC.feedsPerDay - 1, Math.ceil(feedOff / SC.feedEveryH - EPS)), nFeeds = SC.feedsPerDay - firstFeed;
+  const feedSlots = ent > 0 ? Array.from({ length: SC.feedsPerDay }, (_, i) => ({ time: (winStart + i * SC.feedEveryH) % 24, ml: i >= firstFeed ? ent / nFeeds : 0 })) : [];
+  if (ent > perDay) warn.push('Объём энтерального питания больше заданной потребности в жидкости.');
+  const entN = { kcal: m ? m[1] * q : 0, prot: m ? m[2] * q : 0, fat: m ? m[3] * q : 0, carb: m ? m[4] * q : 0 };
+  if (ent > 0 && feedOff % SC.feedEveryH !== 0) blocks.push(`Начало кормления ${feedStart}:00 не совпадает с сеткой отделения (${SC.feedStart}, каждые ${SC.feedEveryH} ч): выберите время из сетки.`);
+  if (ent > 0 && !m) blocks.push('Энтеральный объём указан, но не выбрано молоко или смесь: белок молока нельзя вычесть.');
+  // Белок: потребность за вычетом молока; остаток < 0,5 г/кг не назначается. Жиры: Смофлипид по схеме, молоко не вычитается.
+  const aaKg = aaIn ?? aaByDay(dol), aaRest = aaKg * kg - entN.prot;
+  let aaG0 = Math.max(0, aaRest), aaSkipped = false;
+  if (aaKg && aaRest < SC.minAaParenteral * kg && mlIn.aa === undefined) { notes.push('Белок парентерально не назначен: с энтеральным питанием почти покрыт (< 0,5 г/кг).'); aaG0 = 0; aaSkipped = true; }
+  const fatG0 = mlIn.fat !== undefined ? mlIn.fat * S.fat : (fatIn ?? fatByDay(dol)) * kg, fatKg = fatG0 / kg;
+  ml.fat = fatG0 / S.fat;
+  const fatRate = fatG0 / kg / fatH;
+  if (fatRate > RULES.fatRateMaxGKgH + EPS) blocks.push(`Скорость введения жиров ${String(Math.round(fatRate * 1000) / 1000).replace('.', ',')} г/кг/ч — больше ${String(RULES.fatRateMaxGKgH).replace('.', ',')} г/кг/ч: увеличьте время инфузии жиров.`);
+  ml.aa = aaG0 / S.aa;
+  const caMlKg = caIn ?? SC.caMlKg;
+  ml.ca = caMlKg * kg;
+  const early = dol < SC.lytesFromDay && !o.lytes;
+  if (early && (naIn || kIn || mgIn)) notes.push('Электролиты не добавлены: 1–3-и сутки жизни (кроме кальция).');
+  if (!early) { ml.na = naIn * kg / S.na; ml.k = kIn * kg / S.k; ml.mg = mgIn * kg / S.mg; }
+  // Ручная правка врача в мл заменяет расчётное значение строки; глюкоза/вода добирают остаток.
+  const manual = Object.keys(mlIn);
+  for (const k of manual) ml[k] = mlIn[k];
+  if (manual.length) notes.push('Изменено врачом вручную: ' + manual.map((k) => `${MLAB[k]} ${f1(mlIn[k])} мл`).join(', ') + '. Остальное пересчитано.');
+  const mainMl = ivMl - drugs - ml.fat;
+  const rest = mainMl - ml.aa - ml.ca - ml.na - ml.k - ml.mg;
+  const base = { version: VERSION, rules: RULES.version, errors: undefined, kg, dol, aaKg, fatKg, perDay, ent: entN, entMl: ent, drugs, ivMl, mainMl, ml, warn, notes, blocks, fatHours: fatH, infusions: inf, manual, mathReady: false, researchPrintReady: false, ready: false, clinicalReady: false };
+  if (mainMl <= 0 || rest < 0) return { ...base, error: 'Компоненты не помещаются в объём основного раствора — уменьшите потребности или увеличьте объём.' };
+  const use10 = o.glu10 !== false;
+  if (!gir) { if (use10) ml.g10 = rest; else ml.w = rest; }
+  else {
+    let G = gir * kg * 1440 / 1000 - medG;                // глюкоза носителей входит в целевую СУГ
+    if (G < 0) { warn.push('Глюкоза из инфузий уже выше целевой СУГ.'); G = 0; }
+    if (use10 && G <= S.g10 * rest) { ml.g10 = G / S.g10; ml.w = rest - ml.g10; }
+    else if (use10 && o.glu40) {
+      ml.g40 = (G - S.g10 * rest) / (S.g40 - S.g10); ml.g10 = rest - ml.g40;
+      if (ml.g10 < 0) return { ...base, error: 'Заданная скорость глюкозы недостижима в этом объёме.' };
+    } else if (use10) { ml.g10 = rest; notes.push('Заданная скорость глюкозы недостижима на глюкозе 10% без 40%.'); }
+    else if (o.glu40 === true) { ml.g40 = G / S.g40; ml.w = rest - ml.g40; if (ml.w < 0) return { ...base, error: 'Заданная скорость глюкозы недостижима в этом объёме.' }; }
+    else if (G > EPS) return { ...base, error: 'Глюкоза 10% и 40% не разрешены: заданная скорость глюкозы недостижима.' };
+    else ml.w = rest;
+  }
+  for (const k of ['g10', 'g40', 'w']) if (Math.abs(ml[k]) < 1e-9) ml[k] = 0;   // шум вычитания, не назначение
+  const gG = ml.g10 * S.g10 + ml.g40 * S.g40, aaG = ml.aa * S.aa;
+  const osmOf = (osmMg) => (gG / S.glucoseMolarMass * 1000 + (ml.aa * S.osm.aa + ml.ca * S.osm.ca + ml.na * S.osm.na + ml.k * S.osm.k + ml.mg * osmMg) / 1000) / mainMl * 1000;
+  const osm = osmOf(S.osm.mg), osmLow = osmOf(S.osmMgTheory), osmHigh = osmOf(S.osmMgExcel), conc = gG / mainMl * 100;
+  if (ml.mg > 0) notes.push(`MgSO₄ 25%: осмолярность ${S.osm.mg} мОсм/л — расчётное значение (2 иона × ${S.mg} ммоль/мл), принято врачом отделения; в листке-вкладыше не указана, не подтверждено. В Excel отделения ${S.osmMgExcel} мОсм/л.`);
+  // R26: чувствительность к осмолярности Mg. Рабочее значение (расчётное) может снять порог периферического доступа, который сняло бы не любое значение: доступ не считать подтверждённым.
+  const peripheralUncertain = access === 'peripheral' && ml.mg > 0 && !needsCentral({ conc, osm }) && needsCentral({ conc, osm: osmHigh });
+  if (peripheralUncertain) notes.push(`Периферический доступ не подтверждён: при осмолярности MgSO₄ ${S.osmMgTheory} (рабочее значение) раствор ${f1(osm)} мОсм/л ниже порога ${RULES.peripheral.osmMax}, но при значении Excel (${S.osmMgExcel}) было бы ${f1(osmHigh)} мОсм/л — центральный доступ. Осмолярность MgSO₄ листком не подтверждена; решение о доступе за врачом.`);
+  const printWarnings = [];
+  if (ml.mg > 0) printWarnings.push(`${peripheralUncertain ? 'Периферический доступ не подтверждён. ' : ''}Осмолярность основного раствора: ${f1(osm)} мОсм/л при MgSO₄ ${S.osmMgTheory} (рабочее, расчётное) и ${f1(osmHigh)} мОсм/л при ${S.osmMgExcel} (Excel); листком не подтверждена.`);
+  const kcal = gG * S.kcal.glu + aaG * S.kcal.aa + ml.fat * S.kcal.fatMl + medG * S.kcal.glu;
+  const intake = { prot: (aaG + entN.prot) / kg, fat: (ml.fat * S.fat + entN.fat) / kg, carb: (gG + medG + entN.carb) / kg, kcal: (kcal + entN.kcal) / kg };
+  // Электролиты: растворы + носители.
+  const ions = { na: (ml.na * S.na + inf.reduce((s, r) => s + r.volume * r.na, 0)) / kg, k: (ml.k * S.k + inf.reduce((s, r) => s + r.volume * r.k, 0)) / kg,
+    mg: (ml.mg * S.mg + inf.reduce((s, r) => s + r.volume * r.mg, 0)) / kg, cl: (ml.na * S.na + ml.k * S.k + inf.reduce((s, r) => s + r.volume * r.cl, 0)) / kg, caMmol: (ml.ca * S.caMmolPerMl + inf.reduce((s, r) => s + r.volume * r.ca, 0)) / kg };
+  // Раздельный учёт: энтерально (молоко/смесь), парентерально (растворы + носители), всего. Ничего не вычитается друг из друга (схема отделения).
+  // Электролиты — ммоль/сут (фосфат энтерально — мг, как в таблице Excel; парентеральный фосфат не рассчитывается). Состав молока из Excel, не сверен с этикетками.
+  const mi = milkName && MILK_IONS[milkName] ? MILK_IONS[milkName].map((x) => x * q) : [0, 0, 0, 0, 0, 0];
+  const entIons = { k: mi[0] / RULES.atomic.k, na: mi[1] / RULES.atomic.na, ca: mi[2] / RULES.atomic.ca, mg: mi[3] / RULES.atomic.mg, cl: mi[5] / RULES.atomic.cl, pMg: mi[4] };
+  const parIons = { k: ions.k * kg, na: ions.na * kg, ca: ions.caMmol * kg, mg: ions.mg * kg, cl: ions.cl * kg, pMg: 0 };
+  const sumO = (a, b) => Object.fromEntries(Object.keys(a).map((k) => [k, a[k] + b[k]]));
+  const nutrients = { units: 'г, ккал, ммоль (фосфат энтерально — мг)', source: 'состав молока из Excel отделения, не сверен с этикетками',
+    enteral: { kcal: entN.kcal, prot: entN.prot, fat: entN.fat, carb: entN.carb, ...entIons },
+    parenteral: { kcal: kcal + 0, prot: aaG, fat: ml.fat * S.fat, carb: gG + medG, ...parIons } };
+  const unkMilkAll = ent > 0 && !m, unkMilk = ent > 0 && !(m && MILK_IONS[milkName]);   // нет молока вовсе — неизвестно всё; нет только ионов — неизвестны электролиты
+  const unkDrugs = drugsLegacy > 0, unkCl = unkDrugs || inf.some((x) => x.volume > 0 && !x.clKnown);
+  const why = (list) => list.filter(Boolean);
+  nutrients.incomplete = {   // true = показатель неполный: известная часть суммы не равна полной
+    kcal: unkDrugs || unkMilkAll, carb: unkDrugs || unkMilkAll, prot: unkMilkAll, fat: unkMilkAll,
+    k: unkDrugs || unkMilk, na: unkDrugs || unkMilk, ca: unkDrugs || unkMilk, mg: unkDrugs || unkMilk, cl: unkCl || unkMilk,
+    reasons: why([unkDrugs && 'препараты и растворители без состава', unkCl && !unkDrugs && 'хлор носителей не указан', unkMilkAll && 'энтеральное питание без указания молока или смеси', unkMilk && !unkMilkAll && 'электролиты молока не заданы', 'парентеральный фосфат не рассчитывается']) };
+  nutrients.total = sumO(nutrients.enteral, nutrients.parenteral);
+  nutrients.perKg = Object.fromEntries(Object.entries(nutrients.total).map(([k, v]) => [k, v / kg]));
+  // ГИР: средняя за сутки (основной + носители) и верхняя/реальная оценка.
+  const girMain = gG * 1000 / kg / 1440, girCarriers = medG * 1000 / kg / 1440, peakUpper = girMain + inf.reduce((s, r) => s + r.girActive, 0);
+  let timeline = null;
+  if (withStart) {
+    timeline = girTimeline(kg, [{ rate: mainMl / SC.mainHours, glucose: conc, start: 0, hours: SC.mainHours }, ...inf.map((r) => ({ rate: r.rate, glucose: r.glucose, start: r.start, hours: r.hours }))]);
+    if (!timeline) return fail(['Некорректное расписание GIR.']);
+  } else if (inf.some((r) => r.glucose > 0)) notes.push('Расписание инфузий не задано: показана консервативная верхняя оценка пика СУГ (все одновременно).');
+  // Сверка с КП РК №185 — только парентеральная часть; суммарное поступление (intake) нормам не сопоставляется.
+  const hints = { fluid: null, protein: null, fat: range(fatG0 / kg, [0, RULES.kp185.fatMaxGKg]) }, deviations = [];
+  const fl = ga && bw ? phaseIFluid({ birthWeight: bw, ga, dayOfLife: dol }) : null;
+  if (fl) hints.fluid = range(total, fl);
+  if (ga && !aaSkipped) { const k = RULES.kp185.aaGKg; hints.protein = range(aaG / kg, ga >= 37 ? k.term : dol === 1 ? k.preDay1 : k.pre); }
+  const dev = (key, h, text) => { if (h && h.status !== 'ok') deviations.push({ key, status: h.status, text }); };
+  dev('fluid', hints.fluid, `Жидкость ${f1(total)} мл/кг — ${hints.fluid && hints.fluid.status === 'high' ? 'выше' : 'ниже'} нормы КП РК №185 (${hints.fluid && hints.fluid.range.join('–')}).`);
+  dev('protein', hints.protein, `Белок парентерально ${f1(aaG / kg)} г/кг — ${hints.protein && hints.protein.status === 'high' ? 'выше' : 'ниже'} нормы КП РК №185 (${hints.protein && hints.protein.range.join('–')}); доза по схеме отделения.`);
+  dev('fat', hints.fat, `Жиры ${f1(fatG0 / kg)} г/кг — выше ${RULES.kp185.fatMaxGKg} г/кг (КП РК №185).`);
+  if (fatKg > RULES.labelLimits.smofMaxGKgDay + EPS) deviations.push({ key: 'fatLabel', status: 'high', text: `Смофлипид ${f1(fatKg)} г/кг/сут — выше лимита ${RULES.labelLimits.smofMaxGKgDay} г/кг/сут (инструкция РК-ЛС-5 №021591 по замечанию ревью); схема отделения допускает до ${SC.ceil.fat}. ${RULES.labelNote}` });
+  if (fatRate > RULES.labelLimits.smofNeonatalRateGKgH + EPS) deviations.push({ key: 'fatRateLabel', status: 'high', text: `Скорость жиров ${String(Math.round(fatRate * 1000) / 1000).replace('.', ',')} г/кг/ч — выше ${String(RULES.labelLimits.smofNeonatalRateGKgH).replace('.', ',')} г/кг/ч для новорождённых (Смофлипид, РК-ЛС-5 №021591 по замечанию ревью). ${RULES.labelNote}` });
+  const aaRate = aaG / kg / SC.mainHours;
+  if (aaRate > RULES.labelLimits.aminovenMaxRateGKgH + EPS) deviations.push({ key: 'aaRateLabel', status: 'high', text: `Скорость аминокислот ${String(Math.round(aaRate * 1000) / 1000).replace('.', ',')} г/кг/ч — выше ${String(RULES.labelLimits.aminovenMaxRateGKgH).replace('.', ',')} г/кг/ч (Аминовен Инфант, инструкция по замечанию ревью). ${RULES.labelNote}` });
+  if (ga && ga < 37 && aaG / kg > RULES.labelLimits.aminovenInfantPretermGKgDay + EPS) deviations.push({ key: 'aaLabel', status: 'high', text: `Белок парентерально ${f1(aaG / kg)} г/кг/сут — выше ${String(RULES.labelLimits.aminovenInfantPretermGKgDay).replace('.', ',')} г/кг/сут для недоношенных (Аминовен Инфант, опубликованная инструкция по замечанию ревью); схема отделения допускает до ${SC.ceil.aa}. ${RULES.labelNote}` });
+  // Клинические блокировки: рецепт показан, но не готов к печати.
+  if (ml.ca <= 0) blocks.push('Кальций не назначен: по локальной практике требуется решение врача.');
+  if (pIn > 0) { blocks.push('Фосфат: концентрация препарата не подтверждена, объём не рассчитан.'); if (ml.ca > 0) blocks.push('Ca + P: физико-химическая совместимость не подтверждена.'); }
+  if (access === 'unknown') blocks.push('Тип венозного доступа не указан.');
+  else if (access === 'peripheral' && needsCentral({ conc, osm })) blocks.push('Нужен центральный катетер: глюкоза в растворе или осмолярность выше допустимых для периферического доступа.');
+  // R08: фактическая СУГ (основной раствор + носители) должна совпадать с целевой, иначе нужно подтверждение врача.
+  const girAct = (gG + medG) * 1000 / kg / 1440;
+  let girConfirmed = null;
+  if (gir > 0 && Math.abs(girAct - gir) > RULES.girToleranceMgKgMin) {
+    const txt = `целевая ${f1(gir)}, фактическая ${String(Math.round(girAct * 100) / 100).replace('.', ',')} мг/кг/мин`;
+    if (o.girAccept === true) { girConfirmed = { target: gir, actual: girAct }; notes.push(`Врач подтвердил расхождение СУГ: ${txt}.`); }
+    else blocks.push(`СУГ не достигает заданной: ${txt}. Измените задание или подтвердите расхождение.`);
+  }
+  // R12/R14/R15: у каждой инфузии своя проверка осмолярности. Нижняя оценка идеализирована и не подтверждает совместимость.
+  const OE = RULES.osmEstimate, mm = Math.max(...Object.values(OE.glucoseMolarMassG));
+  const osmLowerOf = (x) => x.glucose * 10 * 1000 / mm + (x.na + x.k + x.ca + x.mg + x.cl) * 1000;
+  inf.forEach((x, i) => {
+    if (!(x.volume > 0)) return;
+    const L = `Инфузия ${i + 1} (${x.name})`, est = osmLowerOf(x);
+    if (x.osmKnown && x.osm < est * (1 - OE.contradictionTol)) blocks.push(`${L}: осмолярность ${f1(x.osm)} мОсм/л противоречит составу (по составу не меньше ≈${f1(est)}) — проверьте введённые данные.`);
+    if (access !== 'peripheral') return;
+    if (x.glucose > RULES.peripheral.glucoseMaxPct + EPS) blocks.push(`${L}: глюкоза ${f1(x.glucose)}% выше ${f1(RULES.peripheral.glucoseMaxPct)}% — недопустима при периферическом доступе, нужен центральный.`);
+    if (!x.osmKnown) blocks.push(`${L}: осмолярность не указана — при периферическом доступе совместимость не подтверждена (по составу не меньше ≈${f1(est)} мОсм/л, оценка идеализирована).`);
+    else if (Math.max(x.osm, est) >= RULES.peripheral.osmMax - EPS) blocks.push(`${L}: осмолярность ${f1(Math.max(x.osm, est))} мОсм/л — периферический доступ недопустим (≥ ${RULES.peripheral.osmMax}).`);
+  });
+  // R22: препараты без состава при периферическом доступе — осмолярность неизвестна, как у отдельной инфузии.
+  if (access === 'peripheral' && drugsLegacy > 0) blocks.push(`Препараты и растворители ${f1(drugsLegacy)} мл без состава: осмолярность неизвестна — при периферическом доступе совместимость не подтверждена. Укажите их как инфузию с составом и осмолярностью.`);
+  inf.forEach((x, i) => { if (x.unknown.length) blocks.push(`Инфузия ${i + 1} (${x.name}): не указан состав (${x.unknown.join(', ')}) — впишите 0, если компонента нет.`); });
+  const unverified = Object.values(RULES.products).filter((p) => p.status !== 'instruction').map((p) => p.name);
+  // Неподтверждённые характеристики именно тех компонентов, что вошли в назначение (R07).
+  const unverifiedUsed = Object.entries(RULES.products).filter(([k, p]) => p.status !== 'instruction' && (ml[k] || 0) > EPS).map(([, p]) => p.name);
+  const incomplete = { gir: drugsLegacy > 0, electrolytes: drugsLegacy > 0, chloride: drugsLegacy > 0 || inf.some((x) => x.volume > 0 && !x.clKnown), reasons: [] };
+  if (drugsLegacy > 0) {
+    unverifiedUsed.push('Препараты + растворители: состав не указан (глюкоза и электролиты не учтены)');
+    incomplete.reasons.push('препараты без состава');
+    notes.push(`Препараты и растворители ${f1(drugsLegacy)} мл введены без состава: глюкоза и электролиты в них не учтены, СУГ и электролиты неполны. Укажите их как инфузию с составом.`);
+  }
+  if (incomplete.chloride) {
+    unverifiedUsed.push('Хлор носителей не указан: суммарный хлор неполон');
+    incomplete.reasons.push('хлор носителей');
+    notes.push('Хлор из NaCl и KCl основного раствора посчитан; хлор и другие противоионы носителей не указаны — суммарный хлор неполон. Хлор из натрия автоматически не выводится.');
+  }
+  const res = { ...base, gG, aaG, fatG: ml.fat * S.fat, gir: girMain + girCarriers, girMain, girCarriers, peakUpper, peakActual: timeline ? timeline.peak : null, girTimeline: timeline, medG,
+    conc, osm, osmLow, osmHigh, peripheralUncertain, printWarnings, osmMgTheory: S.osmMgTheory, kcalKg: kcal / kg, npc: aaG ? (gG * S.kcal.glu + medG * S.kcal.glu + ml.fat * S.kcal.fatMl) / aaG : null,
+    intake, ions, nutrients, feedStart, feedSlots, girTarget: gir || null, girConfirmed, girGap: gir > 0 ? girAct - gir : null, incomplete, unverifiedUsed, rateMain: mainMl / SC.mainHours, rateFat: ml.fat / fatH, caMgKg: ml.ca * S.caMgPerMl / kg, hints, deviations, unverified, mathReady: true, researchPrintReady: blocks.length === 0, ready: blocks.length === 0 };
+  // R01: ни одно число результата не может быть бесконечным или NaN.
+  if (!finiteDeep(res)) return fail(['Переполнение или некорректное число в расчёте: проверьте введённые значения.']);
+  return res;
+}
+if (typeof module !== 'undefined') module.exports = { calculate, phaseIFluid, aaByDay, fatByDay, needsCentral, VERSION };
+
+})(module, __neoReq); return module.exports; })();
+__neo["print-fill"] = (() => { const module = { exports: {} }; (function (module, require) {
+'use strict';
+// Значения для листа назначений — копии листа PRINT Excel отделения (сетка в print-grid.js). Ключ — координата ячейки PRINT.
+// Пустые формульные ячейки шаблона остаются пустыми. Левая часть (назначения, обследования) — бланк для ручного заполнения.
+const { RULES } = require('./rules');
+const fmtBase = (x, k = 1) => (x == null || !Number.isFinite(x)) ? '' : (Math.round(x * 10 ** k) / 10 ** k).toString().replace('.', ',');
+// Базовое округление; в printCells fmt шире: ненулевое значение не округляется до нуля (R10).
+const fmt = fmtBase;
+const hm = (h) => `${Math.floor(h % 24)}:00`;
+const ddmmyy = (iso, plus = 0) => { if (!/^\d{4}-\d{2}-\d{2}$/.test(iso || '')) return ''; const d = new Date(iso + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + plus); return `${String(d.getUTCDate()).padStart(2, '0')}.${String(d.getUTCMonth() + 1).padStart(2, '0')}.${String(d.getUTCFullYear()).slice(2)}`; };
+const SLOTS = [33, 35, 38];
+const HIDDEN = new Set(['AR12', 'AX12', 'BF12']);   // в бланке нет ячейки — значение входит только в «Получено»                       // строки II., III., V. в блоке инфузий (IV. — Смофлипид)
+
+function printCells(o, r) {
+  const S = RULES.sol, SC = RULES.scheme, kg = r.kg, c = {}, num = (v) => (Number.isFinite(v) && v > 0 ? v : 0);
+  let overflow = false;
+  // R10/R17: ненулевое назначение не округляется до нуля и не искажается: добавляем знаки (до maxDigits), пока относительная погрешность не уложится в relTol; иначе значение «потеряно» и печать блокируется.
+  const lost = [], problems = [], PR = RULES.print;
+  const fmt = (x, k = 1) => {
+    let s = fmtBase(x, k);
+    if (s === '' || !Number.isFinite(x) || x === 0) return s;
+    const ok = (t) => Number(t.replace(',', '.')) !== 0 && Math.abs(Number(t.replace(',', '.')) - x) / Math.abs(x) <= PR.relTol;
+    for (let d = k; d <= Math.max(k, PR.maxDigits); d++) { s = fmtBase(x, d); if (ok(s)) return s; }
+    lost.push(x); return s;
+  };
+  // Объёмы: при массе < 1 кг — сотые (ЭНМТ: ошибка суммы не больше 0,05 мл), иначе десятые, как в Excel.
+  const vol = (v) => fmt(v, kg < 1 ? 2 : 1);
+  // Шапка
+  Object.assign(c, { D1: ddmmyy(o.date), N1: o.card, AL1: 'Жамбылский областной перинатальный центр', AL2: 'Отделение интенсивной терапии', AL3: 'ЛИСТ НАЗНАЧЕНИЙ ОИТ',
+    H2: o.name, H4: ddmmyy(o.bd), AA4: fmt(r.dol - 1, 0), H6: fmt(Number(o.ga) || null, 1), AA6: Number(o.ga) ? fmt(Number(o.ga) + (r.dol - 1) / 7, 1) : '',
+    K7: o.bw, AA7: o.weight, K10: o.weight, I11: fmt(r.perDay, 1), O11: fmt(Number(o.total), 0), I14: fmt(r.perDay, 1), O14: fmt(Number(o.total), 0),
+    Z10: ddmmyy(o.date, 1), H36: ddmmyy(o.date, 1) });
+  const bw = Number(o.bw), w = Number(o.weight);
+  if (bw > 0 && w > 0) { const d = (w - bw) / bw * 100; Object.assign(c, { P7: 'всего', R7: d === 0 ? '±' : d > 0 ? '+' : '–', S7: fmt(Math.abs(d), 1) + '%' }); }
+  // Таблица продуктов (строки 6–15)
+  const gMl = r.ml.g10 + r.ml.g40, ionMl = r.ml.w + r.ml.ca + r.ml.na + r.ml.k + r.ml.mg, inf = r.infusions;
+  const legacyDrugs = Math.max(0, r.drugs - inf.reduce((s, x) => s + x.volume, 0));
+  const infSum = (k) => inf.reduce((s, x) => s + x.volume * x[k], 0);
+  const naMmol = r.ml.na * S.na, kMmol = r.ml.k * S.k;
+  const rows = {
+    6: { AP: r.entMl, AR: r.ent.kcal, AT: r.ent.prot, AV: r.ent.fat, AX: r.ent.carb },
+    7: { AP: gMl, AR: r.gG * S.kcal.glu, AX: r.gG },
+    8: { AP: ionMl, AZ: kMmol, BB: naMmol, BD: r.ml.ca * S.caMgPerMl, BF: r.ml.mg * S.mg * S.atomicMg.mg, BJ: naMmol + kMmol },
+    9: { AP: r.ml.aa, AR: r.aaG * S.kcal.aa, AT: r.aaG },
+    10: { AP: r.ml.fat, AR: r.ml.fat * S.kcal.fatMl, AV: r.fatG },
+    11: { AP: legacyDrugs },
+    12: { AP: inf.reduce((s, x) => s + x.volume, 0), AR: r.medG * S.kcal.glu, AX: r.medG, AZ: infSum('k'), BB: infSum('na'), BD: infSum('ca') * S.atomicMg.ca, BF: infSum('mg') * S.atomicMg.mg, BJ: infSum('cl') },
+  };
+  const dec = { AP: 0, AR: 0, AT: 1, AV: 1, AX: 1, AZ: 1, BB: 1, BD: 0, BF: 1, BH: 1, BJ: 1 }, tot = {};
+  for (const [rw, vals] of Object.entries(rows)) for (const [col, v] of Object.entries(vals)) { if (num(v)) { if (!HIDDEN.has(col + rw)) c[col + rw] = fmt(v, dec[col]); tot[col] = (tot[col] || 0) + v; } }
+  c.AG6 = r.entMl > 0 ? (o.milk || '') : '';
+  Object.assign(c, { AG8: 'Вода и электролиты', AG9: 'Aminoveni', AG10: 'Smoflipidi 20%' });
+  c.AK7 = r.ml.g10 > 0 && r.ml.g40 > 0 ? `${S.pct.g10}/${S.pct.g40}` : fmt(r.ml.g40 > 0 ? S.pct.g40 : S.pct.g10, 0);
+  for (const col of Object.keys(tot)) { c[col + 13] = fmt(tot[col], dec[col]); c[col + 15] = fmt(tot[col] / kg, col === 'AP' || col === 'AR' ? 0 : 1); }
+  c.AP14 = fmt(r.perDay, 0);
+  // Кормление (строки 17–21)
+  if (r.entMl > 0 && r.feedSlots && r.feedSlots.length) {
+    const first = r.feedSlots.find((q) => q.ml > 0);
+    c.AL17 = hm(first ? first.time : 0); c.BD17 = o.milk || ''; c.BC18 = `${SC.feedEveryH} часа`; c.BD19 = 'зонд желудочный';
+    // R18: суточный объём печатается с d знаками; слоты — целые доли 10^-d, остаток округления раздаётся, сумма точно равна напечатанному.
+    // Подбор числа знаков d: напечатанные слоты — целые доли 10^-d, сумма точно равна напечатанному суточному объёму,
+    // каждый слот сравнивается с расчётным значением r.feedSlots[i].ml (не с округлённым итогом) и укладывается в relTol.
+    const act = r.feedSlots.filter((q) => q.ml > 0).length;
+    let best = null;
+    for (let d = 2; d <= Math.max(2, PR.maxDigits) && !best; d++) {
+      const unit = 10 ** d, units = Math.round(r.entMl * unit), baseU = Math.floor(units / act), extra = units - baseU * act;
+      if (units <= 0) continue;
+      const us = r.feedSlots.map(() => 0); let seen = 0;
+      r.feedSlots.forEach((q, i) => { if (q.ml > 0) { seen++; us[i] = baseU + (seen > act - extra ? 1 : 0); } });
+      if (us.every((u, i) => r.feedSlots[i].ml === 0 || (u > 0 && Math.abs(u / unit - r.feedSlots[i].ml) / r.feedSlots[i].ml <= PR.relTol))) best = { d, unit, units, us };
+    }
+    if (!best) problems.push('Кормления: объём слишком мал — нельзя напечатать каждое кормление с допустимой точностью при точной сумме.');
+    const B = best || { d: 4, unit: 1e4, units: Math.round(r.entMl * 1e4), us: r.feedSlots.map((q) => (q.ml > 0 ? Math.round(q.ml * 1e4) : 0)) }, tp = fmtBase(B.units / B.unit, B.d);
+    r.feedSlots.forEach((q, i) => { const col = i < 4 ? ['AG', 'AI', 'AK'] : ['AM', 'AO', 'AQ'], row = 18 + (i % 4);
+      c[col[0] + row] = hm(q.time); c[col[1] + row] = B.us[i] > 0 ? fmtBase(B.us[i] / B.unit, B.d) : '0'; c[col[2] + row] = 'мл'; });
+    c.BD20 = tp; c.BH20 = fmt(r.entMl / kg, 1); c.BD21 = fmt(r.entMl / r.perDay * 100, 0);
+  }
+  c.A17 = r.rateMain > 0 && Math.abs(r.mainMl / r.rateMain - SC.mainHours) < 1e-6 ? 'Парентеральные введения проводятся без остановки инфузии !' : 'Инфузия прекращается на период введения парентеральных назначений !';
+  // Инфузионная терапия (строки 24–38)
+  c.AI24 = { central: 'центральная линия', peripheral: 'периферическая линия' }[o.access] || '';
+  Object.assign(c, { AS24: fmt(S.pct.g10, 0), AW24: vol(r.ml.g10), AZ24: fmt(r.rateMain, 2), AL25: 'Aquae distillatae', AW25: vol(r.ml.w), AJ26: 'Aminoveni', AW26: vol(r.ml.aa),
+    AS27: S.pct.ca, AW27: vol(r.ml.ca), AS28: S.pct.na, AW28: num(r.ml.na) ? fmt(r.ml.na, 2) : '', AS29: S.pct.k, AW29: num(r.ml.k) ? fmt(r.ml.k, 2) : '', AS30: S.pct.mg, AW30: num(r.ml.mg) ? fmt(r.ml.mg, 2) : '',
+    BJ24: vol(r.mainMl + r.ml.fat), BJ25: vol(r.mainMl), BJ26: fmt(r.mainMl / r.rateMain, 0), AG28: fmt(r.conc, 1) });
+  if (!num(r.ml.g10)) { c.AW24 = ''; c.AS24 = ''; }
+  if (num(r.ml.g40)) { c.AJ31 = 'Sol. Glucosae'; c.AS31 = fmt(S.pct.g40, 0); c.AW31 = vol(r.ml.g40); }
+  const P = r.intake.prot * kg, F = r.intake.fat * kg, K = r.intake.carb * kg, kc = r.intake.kcal * kg;
+  if (P > 0 && kc > 0) {
+    c.BJ27 = fmt(P / kc * 100, 1); c.BJ28 = fmt((kc - P * S.kcal.aa) / P, 1);
+    const fk = S.kcal.fatMl / S.fat, sh = [P * S.kcal.aa, F * fk, K * S.kcal.glu], sum = sh[0] + sh[1] + sh[2];
+    Object.assign(c, { BF30: '1', BH30: fmt(F / P, 2), BJ30: fmt(K / P, 2), BF31: fmt(sh[0] / sum * 100, 0), BH31: fmt(sh[1] / sum * 100, 0), BJ31: fmt(sh[2] / sum * 100, 0) });
+  }
+  c.BD33 = fmt(r.gir, 2); c.BD35 = fmt(r.osm, 0);
+  Object.assign(c, { AI37: 'Smoflipidi 20%', AQ37: fmt(r.fatKg, 2), AS37: 'г/кг/сутки', AW37: vol(r.ml.fat), AZ37: fmt(r.rateFat, 2) });
+  // R20: предел скорости жиров проверяется по напечатанным значениям: знаков добавляется, пока напечатанная скорость не уложится в предел.
+  { const lim = RULES.fatRateMaxGKgH + 1e-9, g = (t) => Number(t.replace(',', '.')) * S.fat / kg; let t = c.AZ37, d = 2;
+    while (g(t) > lim && d < PR.maxDigits) t = fmtBase(r.rateFat, ++d);
+    if (g(t) > lim) problems.push(`Скорость жиров в бланке (${t} мл/ч) выше предела ${RULES.fatRateMaxGKgH} г/кг/ч после округления.`); else c.AZ37 = t; }
+  inf.forEach((x, i) => {
+    if (i >= SLOTS.length) { overflow = true; return; }
+    const row = SLOTS[i];
+    c['AI' + row] = x.name + (x.glucose > 0 ? ` (глюкоза ${fmt(x.glucose, 1)}%)` : ''); c['AZ' + row] = fmt(x.rate, 2);
+    const st = x.start !== undefined ? `с ${fmt(x.start, 1)} ч` : '', dur = `${fmt(x.hours, 1)} ч`;
+    if (row === 38) { c.AN38 = (st ? st + ', ' : '') + dur; c.AW38 = vol(x.volume); } else { c['AN' + row] = st; c['AQ' + row] = dur; }
+  });
+  for (const k of Object.keys(c)) if (c[k] == null || c[k] === '') delete c[k]; else c[k] = String(c[k]);
+  return { cells: c, overflow, lost, problems };
+}
+// Печать разрешена, только если расчёт без ошибок и блокировок и всё поместилось в бланк.
+// Клинический допуск (clinicalReady) не даётся никогда: печать — только исследовательская, с маркировкой (R07).
+const printAllowed = (r, pc) => !!(r && !r.errors && !r.error && r.mathReady && r.researchPrintReady && pc && !pc.overflow && !(pc.lost && pc.lost.length) && !(pc.problems && pc.problems.length));
+if (typeof module !== 'undefined') module.exports = { printCells, printAllowed, fmt };
+
+})(module, __neoReq); return module.exports; })();
+const NEO_CORE = __neo.core, NEO_RULES = __neo.rules, NEO_PRINT = __neo['print-fill'];
+const NEO_MANIFEST = {
+ "source": "ganmarsel08-design/neopn-pro",
+ "sha": "ef8cd4d25b96f1a91e792bc16c02fb0817b62a03",
+ "files": {
+  "core.js": "020fd843fe5b015d5b64ea795e6e7703b949d705ab02f5b9b58232cedf2745cc",
+  "rules.js": "a3e37e28af9a594dbe6645d3105d5ba1cdb05b6c4eb8fda58149ce3137fea485",
+  "gir-timeline.js": "d78757c33ca9e8fc8382899dd7b21015f2953f59aaf55a34da275a9fc8ba9f64",
+  "print-fill.js": "c8fcb448887c0b89a955ae5082f4909d6dd3bd382b25d357d3d093a37b593960"
+ }
+};
+
+// Парентеральное питание: только переходник к единому ядру NeoPN Pro (vendor/neopn).
+// Своих медицинских формул, констант и округления здесь нет: расчёт — core.js, показ чисел — print-fill.js (printCells/printAllowed) того же ядра.
+// Результат исследовательский, не назначение (clinicalReady: false) и никуда не передаётся автоматически: ни в дневник, ни в листы назначений, ни в Excel.
+
+const MILKS = NEO_RULES.MILKS, aaByDay = NEO_CORE.aaByDay, fatByDay = NEO_CORE.fatByDay;
+
+// Тип венозного доступа по катетерам карточки.
+function pnAccess(counters) {
+  const kinds = (counters || []).map((c) => String(c && c.kind || ''));
+  if (kinds.some((k) => /ЦВК|PICC|Пупочный венозный/.test(k))) return 'central';
+  if (kinds.some((k) => /ПВК/.test(k))) return 'peripheral';
+  return 'unknown';
+}
+const accessLabel = (a) => ({ central: 'центральный', peripheral: 'периферический' }[a] || 'не указан');
+
+// Какая версия ядра считала: для подписи снимков расчёта.
+const pnMeta = () => ({ sha: NEO_MANIFEST.sha, version: NEO_CORE.VERSION, rules: NEO_RULES.RULES.version });
+
+// Срок «28+3» → 28 + 3/7 недели. Нераспознанное отдаём ядру как есть: оно откажет явно, а не промолчит.
+function gaWeeks(s) {
+  const t = String(s ?? '').trim();
+  if (!t) return undefined;
+  const m = /^(\d{2})(?:\+([0-6]))?$/.exec(t);
+  return m ? +m[1] + (m[2] ? +m[2] / 7 : 0) : t;
+}
+
+// Энтерально: мл/кг/сут → мл. Пусто = 0; нечисло (abc, 5abc, -5) отдаём ядру как есть — оно откажет.
+const NUM = /^(\d+([.,]\d*)?|[.,]\d+)$/;
+function enteralMl(raw, kg) {
+  if (raw === undefined || raw === null || String(raw).trim() === '') return 0;
+  const t = String(raw).trim();
+  return NUM.test(t) ? Number(t.replace(',', '.')) * kg : raw;
+}
+
+// Вход ядра из карточки ребёнка и панели расчёта. Молоко не подставляется: неизвестный состав ядро помечает как неполный.
+function pnInput({ e = {}, c = {}, weightG, dol, access }) {
+  const kg = weightG / 1000, o = {
+    weightG, total: c.total, enteralMl: enteralMl(c.enteral, kg), drugs: c.drugs, aa: c.aa, fat: c.fat, fatHours: c.fatHours,
+    ca: c.ca === undefined || c.ca === '' ? 2 : c.ca, na: c.na, k: c.k, mg: c.mg, gir: c.gir, glu40: !!c.glu40, lytes: !!c.lytes, dol, access };
+  if (c.milk) o.milk = c.milk;
+  const ga = gaWeeks(e.ga); if (ga !== undefined) o.ga = ga;
+  const bw = e.birthWeight; if (!(bw === undefined || bw === null || bw === '' || Number(bw) === 0)) o.birthWeightG = bw;
+  return o;
+}
+
+const pnCalc = (o) => NEO_CORE.calculate(o);
+
+const PN_NAMES = [['AW24', 'Глюкоза 10%'], ['AW31', 'Глюкоза 40%'], ['AW26', 'Аминовен 10%'], ['AW27', 'Кальция глюконат 10%'], ['AW28', 'NaCl 10%'], ['AW29', 'KCl 4%'], ['AW30', 'Магния сульфат 25%'], ['AW25', 'Вода для инъекций']];
+// Текст исследовательского расчёта. Числа — из printCells ядра (знаки добавляются, пока не уложатся в допуск; ненулевое не округляется до нуля).
+// Если ядро не разрешает показ (блокировки, потеря точности, не помещается) — состава и скоростей нет вовсе.
+const ruD = (iso) => String(iso || '').split('-').reverse().join('.');
+// ctx — к чему относится расчёт: эпизод, дата, масса (и дата её измерения), сутки жизни, SHA ядра. Без ctx эти строки не выводятся.
+function pnText(r, input = {}, ctx = null) {
   if (!r) return '';
-  if (r.error) return r.error;
-  const L = PN_NAMES.filter(([k]) => r.ml[k] >= 0.05).map(([k, l]) => `${l} — ${pn_f(r.ml[k])} мл`);
-  L.push(`Итого ${pn_f(r.mainMl)} мл, ${pn_f(r.rateMain)} мл/ч (24 ч)`);
-  if (r.ml.fat >= 0.05) L.push(`Смофлипид 20% — ${pn_f(r.ml.fat)} мл, ${pn_f(r.rateFat)} мл/ч (${pn_f(r.fatHours, 0)} ч)`);
-  L.push(`СУГ ${pn_f(r.gir)} мг/кг/мин · глюкоза в растворе ${pn_f(r.conc)}% · осмолярность ${pn_f(r.osm, 0)} мОсм/л · ${pn_f(r.kcalKg, 0)} ккал/кг парентерально`
-    + (r.ml.ca ? ` · Ca ${pn_f(r.caMgKg)} мг/кг` : '') + (r.npc ? ` · небелковых ${pn_f(r.npc, 0)} ккал/г белка` : ''));
-  if (r.entMl) L.push(`Всего с энтеральным: белок ${pn_f(r.total.prot)} г/кг · жиры ${pn_f(r.total.fat)} г/кг · углеводы ${pn_f(r.total.carb)} г/кг · ${pn_f(r.total.kcal, 0)} ккал/кг`);
-  return [...L, ...r.notes, ...r.warn].join('\n');
+  const head = `Исследовательский расчёт NeoPN ${r.version || NEO_CORE.VERSION} — не назначение. Проверяет и назначает врач.`;
+  const info = ctx ? [`Эпизод ${ctx.epId} · ${ruD(ctx.date)} · масса ${ctx.weightG} г${ctx.weightDate ? ' (измерена ' + ruD(ctx.weightDate) + ')' : ''} · ${ctx.dol}-е сутки жизни · ядро ${r.version || NEO_CORE.VERSION}, SHA ${String(ctx.coreSha || '').slice(0, 7)}`] : [];
+  if (r.errors && r.errors.length) return [head, ...info, 'Расчёта нет:', ...r.errors.map((s) => '• ' + s)].join('\n');
+  if (r.error) return [head, ...info, 'Расчёта нет: ' + r.error, ...(r.notes || []), ...(r.warn || [])].join('\n');
+  const pc = NEO_PRINT.printCells({ ...input, weight: input.weightG, bw: input.birthWeightG }, r), ok = NEO_PRINT.printAllowed(r, pc), L = [head, ...info];
+  if (r.blocks && r.blocks.length) L.push('Блокировки (печать недоступна):', ...r.blocks.map((s) => '• ' + s));
+  if (!ok) {
+    const why = [...(pc.problems || []), ...(pc.overflow ? ['назначения не помещаются в бланк'] : []), ...(pc.lost && pc.lost.length ? ['часть значений нельзя показать с допустимой точностью'] : [])];
+    L.push(r.blocks && r.blocks.length ? 'Состав и скорости не выводятся, пока есть блокировка.' : 'Состав и скорости не выводятся: расчёт не разрешён к показу' + (why.length ? ' (' + why.join('; ') + ')' : '') + '.');
+  } else {
+    const v = (k) => pc.cells[k], nz = (k) => v(k) !== undefined && Number(String(v(k)).replace(',', '.')) !== 0;
+    L.push(...PN_NAMES.filter(([k]) => nz(k)).map(([k, l]) => `${l} — ${v(k)} мл`));
+    L.push(`Итого ${v('BJ25')} мл, ${v('AZ24')} мл/ч (${v('BJ26')} ч)`);
+    if (nz('AW37')) L.push(`Смофлипид 20% — ${v('AW37')} мл, ${v('AZ37')} мл/ч (${String(r.fatHours).replace('.', ',')} ч)`);
+    if (r.unverifiedUsed && r.unverifiedUsed.length) L.push('Не подтверждено инструкцией:', ...r.unverifiedUsed.map((u) => '• ' + u));
+    L.push(`СУГ ${v('BD33')} мг/кг/мин · глюкоза в растворе ${v('AG28')}% · осмолярность ${v('BD35')} мОсм/л`);
+  }
+  if (r.printWarnings && r.printWarnings.length) L.push(...r.printWarnings.map((s) => '! ' + s));
+  if (r.deviations && r.deviations.length) L.push('Отклонения:', ...r.deviations.map((d) => '• ' + d.text));
+  return [...L, ...(r.notes || []), ...(r.warn || [])].join('\n');
+}
+
+// Исследовательские расчёты ПП: параметры и снимки привязаны к эпизоду, дате, массе, суткам жизни и венозному доступу.
+// Чистые функции без DOM. Параметры предыдущих суток не используются молча: пока их не подтвердили, расчёт не выполняется.
+
+
+const ru = (iso) => String(iso || '').split('-').reverse().join('.');
+const has = (v) => v !== undefined && v !== null && v !== '' && v !== false;
+const pnFields = (c) => Object.fromEntries(Object.entries(c || {}).filter(([k]) => !k.startsWith('_')));
+const meaningful = (c) => Object.values(pnFields(c)).some(has);
+
+const pnStamp = ({ epId, date, weightG, weightDate, dol, access, ga, birthWeightG }) => ({ epId, date, weightG: weightG ?? null, weightDate: weightDate ?? null, dol: dol ?? null, access: access || 'unknown', ga: ga ?? null, birthWeightG: birthWeightG ?? null });
+
+// Масса для расчёта ПП — строго: только положительное число («530abc», «abc», «0» — ошибка, прежняя масса молча не подставляется).
+// Берётся последняя непустая запись листа за сегодня или раньше; пустая запись пропускается. Дата измерения возвращается.
+const STRICT_W = /^\d+(?:[.,]\d+)?$/;
+const strictG = (raw) => { const t = String(raw).trim(); return STRICT_W.test(t) ? Number(t.replace(',', '.')) : NaN; };
+const emptyW = (raw) => raw === undefined || raw === null || String(raw).trim() === '' || Number(raw) === 0 && typeof raw === 'number';
+function pnWeight(ep, days, today) {
+  const ds = Object.keys((days || {})[ep.id] || {}).filter((d) => d <= today).sort().reverse();
+  for (const d of ds) {
+    const raw = ((days[ep.id][d] || {}).sheet || {}).weight;
+    if (raw === undefined || raw === null || String(raw).trim() === '') continue;
+    const g = strictG(raw);
+    return g > 0 ? { g, date: d } : { error: `Масса за ${ru(d)}: «${String(raw).trim()}» — не число больше нуля. Исправьте на листе.`, date: d };
+  }
+  for (const [raw, birth] of [[ep.weight, false], [ep.birthWeight, true]]) {
+    if (emptyW(raw)) continue;
+    const g = strictG(raw);
+    if (!(g > 0)) return { error: `Масса в карточке: «${String(raw).trim()}» — не число больше нуля.`, date: null };
+    return birth ? { g, date: null, birth: true } : { g, date: null };
+  }
+  return null;
+}
+const jstr = (v) => JSON.stringify(v, (k, x) => (x && typeof x === 'object' && !Array.isArray(x)) ? Object.fromEntries(Object.keys(x).sort().map((q) => [q, x[q]])) : x);
+
+// Почему параметры нельзя использовать сейчас (пусто — можно).
+function pnStale(c, stamp) {
+  if (!meaningful(c)) return [];
+  const s = c._stamp;
+  if (!s) return ['Параметры сохранены без привязки к дате, массе и суткам жизни.'];
+  const r = [];
+  if (s.epId !== stamp.epId) r.push(`Параметры относятся к другому эпизоду (${s.epId}).`);
+  if (s.date !== stamp.date) r.push(`Другая дата: параметры от ${ru(s.date)}, сегодня ${ru(stamp.date)}.`);
+  if (s.dol !== stamp.dol) r.push(`Другие сутки жизни: было ${s.dol}-е, сейчас ${stamp.dol}-е.`);
+  if (s.weightG !== stamp.weightG) r.push(`Масса изменилась: было ${s.weightG} г, сейчас ${stamp.weightG} г.`);
+  else if ((s.weightDate ?? null) !== (stamp.weightDate ?? null)) r.push(`Другая дата измерения массы: было ${s.weightDate ? ru(s.weightDate) : 'не указана'}, сейчас ${stamp.weightDate ? ru(stamp.weightDate) : 'не указана'}.`);
+  if ((s.ga ?? null) !== stamp.ga) r.push(`Изменился срок гестации: было ${s.ga ?? 'не указан'}, сейчас ${stamp.ga ?? 'не указан'}.`);
+  if ((s.birthWeightG ?? null) !== stamp.birthWeightG) r.push(`Изменилась масса при рождении: было ${s.birthWeightG ?? 'не указана'}, сейчас ${stamp.birthWeightG ?? 'не указана'}.`);
+  if (s.access !== stamp.access) r.push(`Изменился венозный доступ: был ${accessLabel(s.access)}, сейчас ${accessLabel(stamp.access)}.`);
+  return r;
+}
+
+// Правка поля. Отметку ставит только первая правка пустого набора; устаревшие параметры правка не «освежает».
+const pnEdit = (c, key, value, stamp) => ({ ...c, [key]: value, ...(meaningful(c) ? {} : { _stamp: stamp }) });
+// Явное подтверждение: врач посмотрел параметры и принимает их на сегодняшние сутки, массу и доступ.
+const pnConfirm = (c, stamp) => ({ ...c, _stamp: stamp });
+
+// Снимок исследовательского расчёта: эпизод, дата, масса, сутки, доступ, входные параметры, версия и SHA ядра, показанный текст.
+function pnSave(c, stamp, text, meta, now = new Date(), input = null) {
+  const why = pnStale(c, stamp);
+  if (why.length) throw new Error('Параметры устарели: ' + why.join(' '));
+  if (!meaningful(c)) throw new Error('Нет параметров для сохранения');
+  const run = { savedAt: now.toISOString(), epId: stamp.epId, date: stamp.date, weightG: stamp.weightG, weightDate: stamp.weightDate, dol: stamp.dol, access: stamp.access,
+    ga: stamp.ga, birthWeightG: stamp.birthWeightG, inputs: { ...pnFields(c) }, input: input ? JSON.parse(JSON.stringify(input)) : null, coreSha: meta.sha, coreVersion: meta.version, rulesVersion: meta.rules, text };
+  return { ...c, _runs: [...(c._runs || []), run].slice(-20) };
+}
+// Сохранённые расчёты (копии). current — снимок относится к сегодняшним сутками, массе, доступу и текущей версии ядра.
+function pnRuns(c, stamp, input = null) {
+  const sha = pnMeta().sha, cur = input ? jstr(JSON.parse(JSON.stringify(input))) : null;
+  return (c && c._runs || []).map((r) => ({ ...r, inputs: { ...r.inputs }, input: r.input ? JSON.parse(JSON.stringify(r.input)) : null,
+    current: !!cur && !!r.input && jstr(r.input) === cur && r.epId === stamp.epId && r.date === stamp.date && r.dol === stamp.dol && r.weightG === stamp.weightG && (r.weightDate ?? null) === (stamp.weightDate ?? null)
+      && r.access === stamp.access && (r.ga ?? null) === stamp.ga && (r.birthWeightG ?? null) === stamp.birthWeightG && r.coreSha === sha }));
 }
 
 // Лист мониторинга (как в бланке Excel «Мониторинг»): сутки 08:00 → 07:00, приложение заполняет из записей.
@@ -1924,15 +2495,14 @@ const XL_TABLES = 'xl/worksheets/sheet2.xml', XL_MON = 'xl/worksheets/sheet4.xml
 
 
 
-
 const xm_n = (x) => { const v = parseFloat(String(x ?? '').replace(',', '.')); return isNaN(v) ? 0 : v; };
-const xm_key = (s) => String(s || '').toLowerCase().replace(/[\s.]/g, '');
 const xlSerial = (iso) => { const [y, m, d] = String(iso).split('-').map(Number); return Math.round((Date.UTC(y, m - 1, d) - Date.UTC(1899, 11, 30)) / 86400000); };
 
-// o: { e, calc, weightG, dol, today, central, pn }  pn — результат pnCalc (или null)
+// o: { e, weightG, dol, today, access }  access — результат pnAccess (central | peripheral | unknown).
+// Excel получает только данные ребёнка: имя, номер, массу, даты, срок и доступ. Ни одного значения из панели расчёта ПП (объёмы, дозы, молоко, электролиты, СУГ):
+// формулы Excel превращают их в готовые назначения, а расчёт приложения исследовательский. ПП в таблицу вписывает врач сам.
 function xlTables(o) {
-  const { e, calc: c = {}, weightG, dol, today, central, pn } = o, t = {};
-  const kg = weightG / 1000;
+  const { e, weightG, dol, today, access } = o, t = {};
   if (weightG) { t.P4 = weightG; t.P9 = weightG; }
   if (e.name) t.AM4 = e.name;
   t.BN2 = e.id;
@@ -1941,29 +2511,9 @@ function xlTables(o) {
   const ga = /^(\d{2})(?:\+(\d))?$/.exec(String(e.ga || '').trim());
   if (ga) t.AM9 = +ga[1] + (+(ga[2] || 0)) / 7;
   t.AY49 = 10;                                   // NaCl 10%: в таблице подпись «10 %», а раствор считался как 5 % — приводим к схеме приложения
-  if (central) t.H52 = 'ЦЕНТРАЛЬНЫЙ КАТЕТЕР!';
-  const total = xm_n(c.total);
-  if (total) t.P43 = total;
-  const ent = xm_n(c.enteral) * kg;
-  const milk = XL_MILKS.find(m => xm_key(m[0]) === xm_key(c.milk || 'Гр.молоко'));
-  // Кормление — графиком по часам (как в таблице): молоко, «Через: 3 часа», способ, «Начать с 09:00» и объём каждого из 8 кормлений.
-  // Клетку «Получено энтерально» (P14) не трогаем: она перекрывает график и прячет часы питания.
-  if (ent > 0 && milk) {
-    t.I22 = milk[0]; t.I23 = '3 часа'; t.I25 = 'зонд желудочный'; t.I26 = 'Начать с:'; t.P26 = 0.375;
-    const per = Math.round(ent / 8 * 100) / 100;
-    ['F17', 'F18', 'F19', 'F20', 'L17', 'L18', 'L19', 'L20'].forEach(k => { t[k] = per; });
-  }
-  if (xm_n(c.drugs)) t.P28 = xm_n(c.drugs);
-  if (pn && !pn.error) t.P69 = pn.aaKg; else if (xm_n(c.aa)) t.P69 = xm_n(c.aa);
-  // Жиры: Excel вычитает жир молока из потребности, а у нас Смофлипид = масса × доза × 100 / 20 — поэтому добавляем жир молока.
-  if (pn && !pn.error && kg) t.P70 = pn.ml.fat > 0 ? Math.round((pn.ml.fat * 0.2 + pn.ent.fat) / kg * 10000) / 10000 : 0;
-  if ([22, 23, 24].includes(xm_n(c.fatHours))) t.P56 = xm_n(c.fatHours);
-  // Кальций: в Excel потребность общая, энтеральный вычитается; у нас — 2 мл/кг парентерально всегда, поэтому добавляем энтеральный.
-  const ca = c.ca === undefined || c.ca === '' ? 2 : xm_n(c.ca);
-  t.P75 = kg ? Math.round((ca * 9.4 + (milk && ent ? milk[1] * ent / 100 / kg : 0)) * 100) / 100 : 0;
-  if ((dol || 0) > 3 || c.lytes) { if (xm_n(c.k)) t.P72 = xm_n(c.k); if (xm_n(c.na)) t.P73 = xm_n(c.na); if (xm_n(c.mg)) t.P77 = Math.round(xm_n(c.mg) * 24 * 100) / 100; }   // в Excel магний — мг/кг, у нас ммоль/кг
-  // Глюкоза: Excel задаётся скоростью (СУГ); вниз с запасом, чтобы 40% не добавлялось лишнего.
-  if (pn && !pn.error && pn.gir > 0) t.P60 = Math.floor(pn.gir * 100) / 100;
+  // Подпись доступа в листе назначений: по катетерам карточки. Без катетеров — «не указан», а не значение шаблона «периферическая линия».
+  t.P75 = 0;                                // Кальций: в шаблоне стоит готовая потребность (≈3 мл), а доза — решение врача; до его ввода — ноль
+  t.H52 = { central: 'ЦЕНТРАЛЬНЫЙ КАТЕТЕР!', peripheral: 'периферическая линия' }[access] || 'не указан';
   return t;
 }
 
@@ -2086,6 +2636,7 @@ const maxStamp = (rows, cur) => rows.reduce((m, r) => (r.updated_at > m ? r.upda
 
 
 
+
 // Стартовый список отделения встраивается при сборке (build.mjs --seed); без него — демо на выдуманных детях.
 const SEED = globalThis.OBHOD_SEED || null;
 // Адрес общей базы встраивается при сборке (build.mjs --server); тогда данные берутся с сервера, а не из списка.
@@ -2182,17 +2733,44 @@ function obsBlock(cur) {
     <label>Обследование: результаты, проблемы, динамика<textarea data-obs="find" rows="3" placeholder="${esc(cur.results || 'по умолчанию — из «Сделано и результаты»')}">${esc(o.find || '')}</textarea></label>
     <div class="btns"><button class="primary" id="obsdl">Скачать лист наблюдения</button></div><p id="obsmsg" class="muted"></p></details></div>`;
 }
-// Парентеральное питание по схеме отделения (src/pn.js)
-const isCentral = (e) => (e.counters || []).some(c => /ЦВК|PICC|Пупочный венозный/.test(c.kind));
-function pnFor(cur) {
-  const c = S.calc[cur.id] || {}, e = S.eps[epIdx(cur.id)] || cur, w = curWeight(e, S.days, todayISO());
-  if (!w) return null;
-  const kg = w.g / 1000, num = (x) => parseFloat(String(x ?? '').replace(',', '.')) || 0;
-  return pnCalc({ weightG: w.g, total: c.total, enteralMl: num(c.enteral) * kg, milk: c.milk || 'Гр.молоко', drugs: c.drugs, aa: c.aa, fat: c.fat, fatHours: c.fatHours,
-    ca: c.ca === undefined || c.ca === '' ? 2 : c.ca, na: c.na, k: c.k, mg: c.mg, gir: c.gir, glu40: !!c.glu40, lytes: !!c.lytes,
-    dol: dayNow(e, todayISO()), central: isCentral(e) });
+// Парентеральное питание: исследовательский расчёт единым ядром NeoPN Pro (src/pn.js → vendor/neopn).
+// Без автопередачи: результат показывается только в панели расчёта и никуда не переносится.
+function pnCtx(cur) {
+  const e = S.eps[epIdx(cur.id)] || cur, t = todayISO(), w = pnWeight(e, S.days, t), c = S.calc[cur.id] || {}, dol = dayNow(e, t), access = pnAccess(e.counters), ok = w && !w.error;
+  const gaW = gaWeeks(e.ga), bw = Number(e.birthWeight) > 0 ? Number(e.birthWeight) : null;
+  const stamp = pnStamp({ epId: e.id, date: t, weightG: ok ? w.g : null, weightDate: ok ? w.date : null, dol, access, ga: typeof gaW === 'number' ? gaW : (gaW ?? null), birthWeightG: bw });
+  return { e, c, w, dol, access, stamp, stale: pnStale(c, stamp), t };
 }
-function calcText(cur) { const r = pnFor(cur); return r ? pnText(r) : 'Введите общий объём (нужна масса ребёнка)'; }
+// Устаревшие параметры (другие сутки, масса, доступ или старая запись) не используются молча: расчёта нет, пока врач их не подтвердит.
+// Некорректная масса — тоже отказ, прежняя масса не подставляется.
+function pnFor(cur) {
+  const x = pnCtx(cur);
+  if (!x.w) return null;
+  if (x.w.error) return { error: x.w.error };
+  if (x.stale.length) return { stale: x.stale };
+  const input = pnInput({ e: x.e, c: x.c, weightG: x.w.g, dol: x.dol, access: x.access });
+  return { input, r: pnCalc(input), ctx: { epId: x.e.id, date: x.t, weightG: x.w.g, weightDate: x.w.date, dol: x.dol, coreSha: pnMeta().sha }, x };
+}
+function calcBanner(x) {
+  return x.stale.length && x.w && !x.w.error ? `<div class="err" id="calc-stale"><b>Параметры расчёта устарели.</b> ${x.stale.map(esc).join(' ')}<br><button class="ghost" id="calc-confirm">Подтвердить параметры на сегодня</button></div>` : '';
+}
+function calcText(cur) {
+  const p = pnFor(cur);
+  if (!p) return 'Введите общий объём (нужна масса ребёнка)';
+  if (p.error) return ['Расчёт не выполняется: ' + p.error].join('\n');
+  if (p.stale) return ['Параметры расчёта устарели — расчёт не выполняется.', ...p.stale.map((x) => '• ' + x), 'Проверьте значения и нажмите «Подтвердить параметры на сегодня».'].join('\n');
+  return pnText(p.r, p.input, p.ctx);
+}
+function bindConfirm(cur) {
+  const b = $('#calc-confirm'); if (b) b.onclick = () => { const x = pnCtx(cur); S.calc[cur.id] = pnConfirm(x.c, x.stamp); save(); render(); };
+}
+function calcRefresh(cur) {
+  const p = pnFor(cur), c = S.calc[cur.id] || {};
+  $('#calc-out').textContent = calcText(cur);
+  const bn = $('#calc-banner'), x = pnCtx(cur); if (bn) { bn.innerHTML = calcBanner(x); bindConfirm(cur); }
+  $('#calc-save').disabled = !p || !!p.stale || !!p.error || !Object.values(pnFields(c)).some((v) => v !== '' && v !== false && v != null);
+  $('#calc-copy').disabled = !p || !!p.stale || !!p.error;
+}
 
 // ---------- шапка, сводка, табло ----------
 function renderTop() {
@@ -2451,7 +3029,7 @@ function logBlock(cur) {
 // ---------- дневник на сутки ----------
 function bindDayDiary(cur) {
   $('#dd-go').onclick = () => {
-    const e = S.eps[epIdx(cur.id)] || cur, pr = pnFor(cur), iv = pr && !pr.error ? { mlh: pr.rateMain } : null;
+    const e = S.eps[epIdx(cur.id)] || cur, iv = null;   // скорость инфузии из расчёта ПП в дневник не переносится
     const R = dayDiary(e, { start: dayStartOf(new Date()), days: S.days, recs: S.recs, doctor: S.me || S.ward.doctors || '', plan: autoPlan(e), iv });
     const box = (t, i, cls = '') => `<div class="dd-e${cls}"><pre>${esc(t)}</pre><button class="ghost" data-ddcopy="${i}">Копировать</button> <span class="muted" id="ddm${i}"></span></div>`;
     const parts = [R.head, ...R.entries.map(x => x.text), R.foot, R.table];
@@ -2583,20 +3161,23 @@ function planBlock(cur) {
       <input id="p-date" type="date" value="${t}" aria-label="Дата"><button id="p-add" class="ghost">Добавить</button></div><p id="p-err" class="err"></p></details></div>`;
 }
 function calcBlock(cur) {
-  const c = S.calc[cur.id] || {}, e = S.eps[epIdx(cur.id)] || cur, w = curWeight(e, S.days, todayISO()), dol = dayNow(e, todayISO());
+  const x = pnCtx(cur), c = x.c, w = x.w, dol = x.dol, runs = pnRuns(c, x.stamp, (!x.w || x.w.error || x.stale.length) ? null : pnInput({ e: x.e, c, weightG: x.w.g, dol, access: x.access })).reverse();
   const f = [['total', 'Общий объём, мл/кг/сут'], ['enteral', 'Энтерально, мл/кг/сут'], ['drugs', 'Препараты и растворители, мл/сут'],
     ['aa', 'Аминовен (белок всего), г/кг'], ['fat', 'Смофлипид 20%, г/кг'], ['fatHours', 'Жиры за, ч'], ['ca', 'Ca глюконат 10%, мл/кг'],
     ['na', 'Na, ммоль/кг'], ['k', 'K, ммоль/кг'], ['mg', 'Mg, ммоль/кг'], ['gir', 'СУГ, мг/кг/мин (если нужна точно)']];
   const ph = { ca: '2', fatHours: '24', fat: String(fatByDay(dol)).replace('.', ','), aa: String(aaByDay(dol)).replace('.', ',') };
   return `<div class="blk"><details data-key="calc"${isOpenSec('calc', false)}><summary>Расчёт инфузии и ПП</summary>
-    <p class="muted">Основа — глюкоза 10%, остаток раствора заполняется ею. Кальций 2 мл/кг по умолчанию. Электролиты, кроме кальция, — с 4-х суток (сейчас ${dol}-е). Масса ${w ? w.g + ' г' : 'не указана'}, доступ ${isCentral(e) ? 'центральный' : 'периферический'}.</p>
- <label>Молоко / смесь<select data-calcs="milk">${MILKS.map(m => `<option${(c.milk || 'Гр.молоко') === m[0] ? ' selected' : ''}>${esc(m[0])}</option>`).join('')}</select></label>
+    <p class="muted">Основа — глюкоза 10%, остаток раствора заполняется ею. Кальций 2 мл/кг по умолчанию. Электролиты, кроме кальция, — с 4-х суток (сейчас ${dol}-е). Масса ${w && w.error ? 'ОШИБКА — ' + esc(w.error) : w ? w.g + ' г' + (w.date ? ' (измерена ' + ruDate(w.date) + ')' : '') : 'не указана'}, доступ ${accessLabel(x.access)}.</p>
+    <div id="calc-banner">${calcBanner(x)}</div>
+ <label>Молоко / смесь<select data-calcs="milk"><option value=""${c.milk ? '' : ' selected'}>— не выбрано —</option>${MILKS.map(m => `<option${c.milk === m[0] ? ' selected' : ''}>${esc(m[0])}</option>`).join('')}</select></label>
+    <p class="muted">Если молоко не выбрано, состав энтерального питания неизвестен: расчёт нутриентов помечается неполным.</p>
     <p class="muted">Белок — потребность всего, полученное с молоком вычитается, остальное — Аминовен 10%. Смофлипид 20% = масса × г/кг × 100 / 20. Если дозу не указать — по суткам: 1,5 г/кг, далее +0,5 (белок до 4, жиры до 3,5).</p>
     <div class="sheet">${f.map(([k, l]) => `<label>${l}<input data-calc="${k}" inputmode="decimal" value="${esc(c[k] ?? '')}" placeholder="${ph[k] || ''}"></label>`).join('')}</div>
     <label class="imr"><input type="checkbox" data-calcb="glu40"${c.glu40 ? ' checked' : ''}><span>Добавить глюкозу 40% до заданной СУГ (гипогликемия)</span></label>
     <label class="imr"><input type="checkbox" data-calcb="lytes"${c.lytes ? ' checked' : ''}><span>Электролиты раньше 4-х суток</span></label>
     <pre id="calc-out" class="sm">${esc(calcText(cur))}</pre>
-    <button class="ghost" id="calc-copy">Копировать назначение</button> <span id="calc-msg" class="muted"></span>
+    <div class="btns"><button class="ghost" id="calc-copy">Копировать исследовательский расчёт</button> <button class="ghost" id="calc-save">Сохранить исследовательский расчёт</button></div> <span id="calc-msg" class="muted"></span>
+    ${runs.length ? `<p class="lbl">Сохранённые исследовательские расчёты</p>${runs.map((r) => `<p class="muted" data-run>${ruDate(r.date)} · ${r.weightG} г · ${r.dol}-е сутки · доступ ${accessLabel(r.access)} · ядро ${esc(r.coreVersion)} (${esc(String(r.coreSha).slice(0, 7))})${r.current ? '' : ' — не на сегодня или другая версия ядра'}</p>`).join('')}` : ''}
     <p class="muted">Арифметика по введённым цифрам; константы растворов — из таблицы отделения. Проверяйте перед назначением.</p></details></div>`;
 }
 
@@ -2714,17 +3295,23 @@ function bindCard(cur) {
       $('#vline').textContent = ventLine(e.support, r.vent, (prevOf(cur.id) || {}).vent) || 'Параметры за сегодня не внесены';
       live();
     });
-    card.querySelectorAll('[data-calc]').forEach(inp => inp.oninput = () => {
-      (S.calc[cur.id] || (S.calc[cur.id] = {}))[inp.dataset.calc] = inp.value; save();
-      $('#calc-out').textContent = calcText(cur);
-    });
-    card.querySelectorAll('[data-calcs]').forEach(inp => inp.onchange = () => {
-      (S.calc[cur.id] || (S.calc[cur.id] = {}))[inp.dataset.calcs] = inp.value; save(); $('#calc-out').textContent = calcText(cur);
-    });
-    card.querySelectorAll('[data-calcb]').forEach(inp => inp.onchange = () => {
-      (S.calc[cur.id] || (S.calc[cur.id] = {}))[inp.dataset.calcb] = inp.checked; save(); $('#calc-out').textContent = calcText(cur);
-    });
-    $('#calc-copy').onclick = () => copyText($('#calc-out').textContent, '#calc-msg');
+    const calcSet = (k, v) => { S.calc[cur.id] = pnEdit(S.calc[cur.id] || {}, k, v, pnCtx(cur).stamp); save(); calcRefresh(cur); };
+    card.querySelectorAll('[data-calc]').forEach(inp => inp.oninput = () => calcSet(inp.dataset.calc, inp.value));
+    card.querySelectorAll('[data-calcs]').forEach(inp => inp.onchange = () => calcSet(inp.dataset.calcs, inp.value));
+    card.querySelectorAll('[data-calcb]').forEach(inp => inp.onchange = () => calcSet(inp.dataset.calcb, inp.checked));
+    bindConfirm(cur);
+    $('#calc-save').onclick = () => {
+      const p = pnFor(cur), x = pnCtx(cur); if (!p || p.stale || p.error) { calcRefresh(cur); return; }
+      try { S.calc[cur.id] = pnSave(x.c, x.stamp, pnText(p.r, p.input, p.ctx), pnMeta(), new Date(), p.input); save(); render(); const m = $('#calc-msg'); if (m) m.textContent = 'Сохранено: только запись исследовательского расчёта, в назначения не переносится'; }
+      catch (err) { $('#calc-msg').textContent = err.message; }
+    };
+    calcRefresh(cur);
+    // Перед копированием контекст проверяется заново (сутки, масса, доступ могли измениться при открытой панели): копируется свежий текст, а не старый DOM.
+    $('#calc-copy').onclick = () => {
+      const p = pnFor(cur); calcRefresh(cur);
+      if (!p || p.stale || p.error) { $('#calc-msg').textContent = 'Параметры изменились — копировать нечего, проверьте расчёт'; render(); return; }
+      copyText(pnText(p.r, p.input, p.ctx), '#calc-msg');
+    };
     $('#watch').oninput = (ev) => { const i = epIdx(cur.id); S.eps[i] = { ...S.eps[i], watch: ev.target.value }; save(); };
     $('#p-add').onclick = () => {
       const what = $('#p-what').value.trim(), date = $('#p-date').value;
@@ -2763,6 +3350,7 @@ function bindCard(cur) {
     card.querySelectorAll('[data-sheet]').forEach(inp => { inp.onchange = () => { audit(cur.id, `лист: ${inp.dataset.sheet} ${inp.value || 'стёрт'}`); save(); }; });
     card.querySelectorAll('[data-sheet]').forEach(inp => inp.oninput = () => {
       sheet(cur.id)[inp.dataset.sheet] = inp.value; save();
+      if ($('#calc-out') && inp.dataset.sheet === 'weight') calcRefresh(cur);   // масса изменилась при открытой панели — расчёт пересчитывается или отказывает
       $('#saved').textContent = 'Сохранено на этом устройстве';
     });
     $('#nursedl').onclick = () => { const e = S.eps[epIdx(cur.id)]; downloadDocx([nurseSheet(e, daysH(e), todayISO())], `Лист медсестры ${e.id} койка ${e.bed} ${ruDate(todayISO())}.docx`, '#nursemsg'); };
@@ -2796,22 +3384,16 @@ function openPrint(kind, id) {
 const pv = (x) => (x == null || x === '' ? '' : esc(String(x)));
 const pf = (x, k = 1) => String(Math.round(x * 10 ** k) / 10 ** k).replace('.', ',');
 function rxSheet(e) {
-  const t = todayISO(), r = pnFor(e), c = S.calc[e.id] || {}, w = curWeight(e, S.days, t);
-  const PNN = [['g10', 'Sol. Glucosae 10%'], ['g40', 'Sol. Glucosae 40%'], ['aa', 'Aminoven 10%'], ['ca', 'Sol. Calcii gluconatis 10%'], ['na', 'Sol. Natrii chloridi 10%'], ['k', 'Sol. Kalii chloridi 4%'], ['mg', 'Sol. Magnesii sulfatis 25%'], ['w', 'Aquae pro injectionibus']];
-  const pn = r && !r.error ? `<table class="pt"><tr><th>Основной раствор</th><th>мл/сут</th></tr>${PNN.filter(([k]) => r.ml[k] >= 0.05).map(([k, l]) => `<tr><td>${l}</td><td>${pf(r.ml[k])}</td></tr>`).join('')}
-      <tr><td><b>Итого</b> · ${pf(r.rateMain)} мл/ч, 24 ч</td><td><b>${pf(r.mainMl)}</b></td></tr>
-      ${r.ml.fat >= 0.05 ? `<tr><td>Smoflipid 20% · ${pf(r.rateFat)} мл/ч, ${pf(r.fatHours, 0)} ч</td><td>${pf(r.ml.fat)}</td></tr>` : ''}</table>
-      <p>СУГ ${pf(r.gir)} мг/кг/мин · глюкоза ${pf(r.conc)}% · осмолярность ${pf(r.osm, 0)} мОсм/л · Ca ${pf(r.caMgKg)} мг/кг</p>
-      <table class="pt"><tr><th>На кг</th><th>Б, г</th><th>Ж, г</th><th>У, г</th><th>ккал</th></tr>
-      <tr><td>Всего (энт. + парент.)</td><td>${pf(r.total.prot)}</td><td>${pf(r.total.fat)}</td><td>${pf(r.total.carb)}</td><td>${pf(r.total.kcal, 0)}</td></tr></table>
-      ${[...r.notes, ...r.warn].map(x => `<p class="warn">${esc(x)}</p>`).join('')}` : `<p class="warn">${esc(r && r.error ? r.error : 'Расчёт ПП не заполнен (Устройства → Расчёт инфузии и ПП).')}</p>`;
+  const t = todayISO();
+  // Парентеральное питание и объёмы питания врач вписывает сам: исследовательский расчёт и параметры панели расчёта в лист не переносятся.
+  const pn = '<p class="warn">Парентеральное питание — вписывает врач. Исследовательский расчёт NeoPN автоматически не переносится.</p>';
   const abx = e.abx.filter(a => a.action !== 'stop');
   const plan = autoPlan(e).filter(x => !/^(Продолжить|Начать|Отменить)\s*:/i.test(x)); // антибиотики уже выше
   return `<section class="page"><h2>Лист назначений ОИТН · ${ruDate(t)}</h2>
     <p><b>Койка ${e.bed}</b>${e.name ? ' · ' + esc(e.name) : ''} · ${esc(e.id)} · ${meta(e)}</p>
     <p>${esc(e.dxFull || e.diagnosis)}${e.support && e.support !== '—' ? ' · ' + esc(e.support) : ''}</p>
-    <h3>Питание</h3><p>${c.enteral ? `${esc(c.milk || 'Гр.молоко')} · ${pv(c.enteral)} мл/кг/сут${w ? ` · ${pf(parseFloat(String(c.enteral).replace(',', '.')) * w.g / 1000)} мл/сут` : ''}` : 'Энтерально — не назначено'}${e.nutrition ? ' · на ' + esc(e.nutrition) + ' питании' : ''}</p>
-    <h3>Инфузионная терапия и парентеральное питание</h3>${c.total ? `<p>Общий объём ${pv(c.total)} мл/кг/сут${r ? ` = ${pf(r.perDay)} мл; в/в ${pf(r.ivMl)} мл` : ''}${c.drugs ? `; препараты и растворители ${pv(c.drugs)} мл` : ''}</p>` : ''}${pn}
+    <h3>Питание</h3><p>Энтеральное питание — вписывает врач${e.nutrition ? ' · на ' + esc(e.nutrition) + ' питании' : ''}</p>
+    <h3>Инфузионная терапия и парентеральное питание</h3>${pn}
     <h3>Антибиотики</h3><p>${abx.length ? abx.map(a => `${esc(a.name)} (${abxDay(a, t)}-е сут.)`).join('; ') : 'нет'}</p>
     ${plan.length ? `<h3>Обследование и лечение</h3><ul>${plan.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
     <p class="sign">Врач: ${esc(S.me || '____________')} &nbsp;&nbsp; Подпись ________</p></section>`;
@@ -2833,20 +3415,10 @@ function monSheet(e) {
 // ---------- Excel: один файл на одного ребёнка, листы «Назначение» и «Мониторинг» уже заполнены ----------
 const xn = (x, k = 1) => Math.round(x * 10 ** k) / 10 ** k;
 function rxXlsx(e) {
-  const t = todayISO(), r = pnFor(e), c = S.calc[e.id] || {}, w = curWeight(e, S.days, t), B = (v) => ({ v, b: true }), G = (v) => ({ v, b: true, g: true, box: true }), X = (v) => ({ v, box: true });
-  const PNN = [['g10', 'Sol. Glucosae 10%'], ['g40', 'Sol. Glucosae 40%'], ['aa', 'Aminoven 10%'], ['ca', 'Sol. Calcii gluconatis 10%'], ['na', 'Sol. Natrii chloridi 10%'], ['k', 'Sol. Kalii chloridi 4%'], ['mg', 'Sol. Magnesii sulfatis 25%'], ['w', 'Aquae pro injectionibus']];
+  const t = todayISO(), B = (v) => ({ v, b: true });   // питание и ПП врач вписывает сам: параметры панели расчёта и расчёт NeoPN сюда не переносятся
   const rows = [[B(`Лист назначений ОИТН · ${ruDate(t)}`)], [`Койка ${e.bed}${e.name ? ' · ' + e.name : ''} · ${e.id} · ${meta(e)}`], [`${e.dxFull || e.diagnosis}${e.support && e.support !== '—' ? ' · ' + e.support : ''}`], [],
-    [B('Питание')], [c.enteral ? `${c.milk || 'Гр.молоко'} · ${c.enteral} мл/кг/сут${w ? ` · ${pf(parseFloat(String(c.enteral).replace(',', '.')) * w.g / 1000)} мл/сут` : ''}${e.nutrition ? ' · на ' + e.nutrition + ' питании' : ''}` : 'Энтерально — не назначено'], [],
-    [B('Инфузионная терапия и парентеральное питание')]];
-  if (c.total) rows.push([`Общий объём ${c.total} мл/кг/сут${r && !r.error ? ` = ${pf(r.perDay)} мл; в/в ${pf(r.ivMl)} мл` : ''}${c.drugs ? `; препараты и растворители ${c.drugs} мл` : ''}`]);
-  if (r && !r.error) {
-    rows.push([G('Основной раствор'), G('мл/сут')], ...PNN.filter(([k]) => r.ml[k] >= 0.05).map(([k, l]) => [X(l), X(xn(r.ml[k]))]),
-      [{ v: `Итого · ${pf(r.rateMain)} мл/ч, 24 ч`, b: true, box: true }, { v: xn(r.mainMl), b: true, box: true }]);
-    if (r.ml.fat >= 0.05) rows.push([X(`Smoflipid 20% · ${pf(r.rateFat)} мл/ч, ${pf(r.fatHours, 0)} ч`), X(xn(r.ml.fat))]);
-    rows.push([`СУГ ${pf(r.gir)} мг/кг/мин · глюкоза ${pf(r.conc)}% · осмолярность ${pf(r.osm, 0)} мОсм/л · Ca ${pf(r.caMgKg)} мг/кг`], [],
-      [G('На кг'), G('Б, г'), G('Ж, г'), G('У, г'), G('ккал')], [X('Всего (энт. + парент.)'), X(xn(r.total.prot)), X(xn(r.total.fat)), X(xn(r.total.carb)), X(xn(r.total.kcal, 0))],
-      ...[...r.notes, ...r.warn].map(x => ['! ' + x]));
-  } else rows.push([r && r.error ? r.error : 'Расчёт ПП не заполнен (Устройства → Расчёт инфузии и ПП).']);
+    [B('Питание')], [`Энтеральное питание — вписывает врач${e.nutrition ? ' · на ' + e.nutrition + ' питании' : ''}`], [],
+    [B('Инфузионная терапия и парентеральное питание')], ['Парентеральное питание — вписывает врач. Исследовательский расчёт NeoPN автоматически не переносится.']];
   const abx = e.abx.filter(a => a.action !== 'stop'), plan = autoPlan(e).filter(x => !/^(Продолжить|Начать|Отменить)\s*:/i.test(x));
   rows.push([], [B('Антибиотики')], [abx.length ? abx.map(a => `${a.name} (${abxDay(a, t)}-е сут.)`).join('; ') : 'нет']);
   if (plan.length) rows.push([], [B('Обследование и лечение')], ...plan.map(x => ['• ' + x]));
@@ -2874,7 +3446,7 @@ async function downloadXlsx(e, msgSel) {
     const t = todayISO(), w = curWeight(e, S.days, t);
     let bytes, full = true;
     try {
-      bytes = await xlFillTemplate({ [XL_TABLES]: xlTables({ e, calc: S.calc[e.id] || {}, weightG: w ? w.g : 0, dol: dayNow(e, t), today: t, central: isCentral(e), pn: pnFor(e) }),
+      bytes = await xlFillTemplate({ [XL_TABLES]: xlTables({ e, weightG: w ? w.g : 0, dol: dayNow(e, t), today: t, access: pnAccess(e.counters), pn: null }),
         [XL_MON]: xlMon(monitorGrid(e, S.days, dayStartOf(new Date()))) }, xlSerial(t));
     } catch (err) { console.error("xlsx:", err); full = false; bytes = xlsxBytes([rxXlsx(e), monXlsx(e)]); }
     const url = URL.createObjectURL(new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));

@@ -58,8 +58,16 @@ const RULES = {
   osmEstimate: { glucoseMolarMassG: { anhydrous: 180.16, monohydrate: 198.17 }, contradictionTol: 0.05 },
   print: { relTol: 0.05, maxDigits: 4, note: 'допуск округления для печати не подтверждён возможностями приготовления и введения — задан условно' },
   fatRateMaxGKgH: 0.15,                 // г/кг/ч — скорость жиров (excel)
+  atomic: { k: 39.098, na: 22.99, ca: 40.078, mg: 24.305, cl: 35.45 },   // г/моль — пересчёт мг молока в ммоль (значения прежние)
   peripheral: { glucoseMaxPct: 12.5, osmMax: 900 },     // глюкоза > 12,5% или осмолярность ≥ 900 мОсм/л — центральный катетер (КП РК №185 от 28.07.2023, п. 2.6.4: периферически < 900) (kp185/excel; граница osm требует сверки)
-  labelLimits: { smofMaxGKgDay: 3 },    // Смофлипид, справочно (label-us); локальная схема допускает до 3,5 — показывается как расхождение
+  labelLimits: { smofMaxGKgDay: 3, smofNeonatalRateGKgH: 0.125, aminovenInfantPretermGKgDay: 2.5, aminovenMaxRateGKgH: 0.1 },
+  // R29: расхождения локальной схемы с опубликованными инструкциями РК. Источник — независимое ревью 4620e20; по первоисточнику Claude не сверял. Схема отделения не менялась.
+  labelDiscrepancies: [
+    { key: 'smofDose', product: 'Смофлипид 20%', reg: 'РК-ЛС-5 №021591', label: 'максимум 3 г/кг/сут', local: 'потолок 3,5 г/кг/сут', status: 'needs-agreement' },
+    { key: 'smofRate', product: 'Смофлипид 20%', reg: 'РК-ЛС-5 №021591', label: 'новорождённым не более 0,125 г/кг/ч', local: 'до 0,15 г/кг/ч (excel)', status: 'needs-agreement' },
+    { key: 'aaPreterm', product: 'Аминовен Инфант 10%', reg: 'опубликованная инструкция', label: 'недоношенным максимум 2,5 г/кг/сут', local: 'потолок 4 г/кг/сут', status: 'needs-agreement' },
+    { key: 'aaRate', product: 'Аминовен Инфант 10%', reg: 'https://tab.103.kz/aminoven-infant-instruktsiya/ — «Режим дозирования» (по ревью; страница Claude не открылась)', label: 'максимальная скорость 0,1 г/кг/ч', local: 'основной раствор 24 ч: при 4 г/кг ≈0,167 г/кг/ч', status: 'needs-agreement' } ],
+  labelNote: 'Расхождения требуют согласования отделением и подтверждения актуальных инструкций фармацевтом.',    // Смофлипид, справочно (label-us); локальная схема допускает до 3,5 — показывается как расхождение
   // Нормы КП РК №185 — ПАРЕНТЕРАЛЬНАЯ часть (не суммарное поступление): подсказки и расхождения, ничего не блокируют.
   kp185: {
     aaGKg: { term: [1.5, 3], preDay1: [1.5, 3.5], pre: [2.5, 3.5] },
@@ -79,10 +87,12 @@ const RULES = {
     caMgPerMl: 9.3,                                      // мг Ca в 1 мл Ca глюконата 10%
     caMmolPerMl: 0.2321,                                 // ммоль Ca в 1 мл (9,3 мг / 40,08)
     na: 1.711, k: 0.537, mg: 1.01,                       // ммоль/мл: NaCl 10%, KCl 4%, MgSO4 25%
-    osm: { aa: 885, ca: 680, na: 3418, k: 1074, mg: 4065 },   // мОсм/л (excel). Для Mg значение вдвое выше теоретического — см. osmMgTheory
+    osm: { aa: 885, ca: 680, na: 3418, k: 1074, mg: 2030 },   // мОсм/л. Mg: решение врача 2026-12-09 — расчётное (2 иона × 1,01 ммоль/мл); в Excel 4065, см. osmMgExcel
     pct: { g10: 10, g40: 40, aa: 10, fat: 20, ca: 10, na: 10, k: 4, mg: 25 },   // % растворов для бланка (названия препаратов; см. products)
+    glucoseMolarMass: 180,                               // г/моль — только для осмолярности основного раствора (значение прежнее; не смешивать с osmEstimate)
     atomicMg: { ca: 40.08, mg: 24.305 },                 // мг/ммоль (атомные массы) — для пересчёта ммоль в мг на бланке
-    osmMgTheory: 2030,                                   // 2 иона × 1,01 ммоль/мл × 1000 — для сравнения; не подтверждено, считаем по большему
+    osmMgTheory: 2030,                                   // 2 иона × 1,01 ммоль/мл × 1000 — принято врачом как рабочее значение
+    osmMgExcel: 4065,                                    // значение из Excel, для сравнения; в листке-вкладыше осмолярность не указана
     kcal: { glu: 3.4, aa: 4, fatMl: 2 },                 // ккал/г, ккал/г, ккал/мл Смофлипида (2 — подтверждено врачом отделения 2026-12-09)
   },
 };
@@ -95,7 +105,7 @@ RULES.products = {
   ca: { name: 'Ca глюконат 10%', value: '9,3 мг Ca/мл; 680 мОсм/л', source: 'Excel отделения', status: 'excel' },
   na: { name: 'NaCl 10%', value: '1,711 ммоль/мл; 3418 мОсм/л', source: 'врач отделения (10%), 2026-12-09; числа — Excel', status: 'department' },
   k: { name: 'KCl 4%', value: '0,537 ммоль/мл; 1074 мОсм/л', source: 'Excel отделения', status: 'excel' },
-  mg: { name: 'MgSO₄ 25%', value: '1,01 ммоль/мл; 4065 мОсм/л (расчётное 2030)', source: 'врач отделения (25%), 2026-12-09; осмолярность — Excel', status: 'department' },
+  mg: { name: 'MgSO₄ 25%', value: '1,01 ммоль/мл; 2030 мОсм/л (расчётное; в Excel 4065)', source: 'врач отделения (25%), 2026-12-09; осмолярность — расчётная по решению врача, листком не подтверждена', status: 'department' },
   p: { name: 'Фосфат', value: 'не задан', source: 'нет', status: 'unconfirmed' },
 };
 // Номинальные концентрации подтверждены перечнем препаратов ОРИТН Жамбыл и фотографиями (2026-12-09). Это НЕ верификация инструкции производителя:
@@ -108,8 +118,15 @@ Object.assign(RULES.products.fat, { nominal: 'Смофлипид 20%, 100 мл',
 Object.assign(RULES.products.na, { nominal: 'NaCl 10%, 200 мл (фото флакона; аптечное изготовление, в перечне закупок позиции нет, в перечне только NaCl 0,9%)', concentration: { ...CONC, source: CONC.source + ' + фото флакона' } });
 Object.assign(RULES.products.k, { nominal: 'KCl 40 мг/мл, 10 мл', concentration: { ...CONC } });
 Object.assign(RULES.products.ca, { nominal: 'Ca глюконат 10%, 10 мл', concentration: { ...CONC } });
-Object.assign(RULES.products.mg, { nominal: 'MgSO₄ 25%, 5 мл', concentration: { ...CONC } });
-RULES.products.p.concentration = { source: CONC.source, confirmed: false, note: 'фосфата или глицерофосфата в перечне нет' };
+Object.assign(RULES.products.mg, { nominal: 'MgSO₄ 25%, 5 мл', concentration: { ...CONC,
+  source: CONC.source + ' + фото коробки и листка-вкладыша (АО «Химфарм», Шымкент; РК-ЛС-5 №014343)',
+  leafletSeen: true,
+  composition: '5 мл содержат магния сульфата гептагидрата 1,25 г (≈5,07 ммоль, ≈1,014 ммоль/мл Mg); вспомогательные: 0,1 М HCl или NaOH до pH 5,5–7,0, вода для инъекций',
+  leafletPediatric: 'дефицит Mg: 100 мг/кг (0,4 мл/кг 25% или 0,4 ммоль/кг) однократно, повтор через 12 ч при необходимости; судороги: 20–40 мг/кг (0,08–0,16 мл/кг 25%) каждые 4–6 ч. Это показания листка, не схема ПП ОРИТН',
+  osmolarityInLeaflet: false,
+  osmNote: 'в листке не указана; принято расчётное ≈2030 (решение врача 2026-12-09), в Excel 4065',
+  toConfirm: ['осмолярность', 'точность дозирования'] } });
+RULES.products.p.concentration = { source: CONC.source, confirmed: false, instructionVerified: false, note: 'фосфата или глицерофосфата в перечне нет' };
 // Дорожная карта: позиции есть в отделении, но в расчёт НЕ входят. Автоматического назначения витаминов нет до проверки инструкций и совместимости.
 RULES.roadmap = [
   { item: 'Виталипид Н детский, 10 мл', state: 'не рассчитывается', needs: 'инструкция, совместимость, доза и способ введения (в смесь или в эмульсию)' },
@@ -251,9 +268,14 @@ function calculate(o) {
   }
   for (const k of ['g10', 'g40', 'w']) if (Math.abs(ml[k]) < 1e-9) ml[k] = 0;   // шум вычитания, не назначение
   const gG = ml.g10 * S.g10 + ml.g40 * S.g40, aaG = ml.aa * S.aa;
-  const osmOf = (osmMg) => (gG / 180 * 1000 + (ml.aa * S.osm.aa + ml.ca * S.osm.ca + ml.na * S.osm.na + ml.k * S.osm.k + ml.mg * osmMg) / 1000) / mainMl * 1000;
-  const osm = osmOf(S.osm.mg), osmLow = osmOf(S.osmMgTheory), conc = gG / mainMl * 100;
-  if (ml.mg > 0) notes.push(`MgSO₄ 25%: осмолярность ${S.osm.mg} мОсм/л — значение из Excel отделения, не подтверждено; расчётное ≈${S.osmMgTheory} тоже не заменяет инструкцию производителя. Для безопасности раствор считается по большему (${f1(osm)} мОсм/л).`);
+  const osmOf = (osmMg) => (gG / S.glucoseMolarMass * 1000 + (ml.aa * S.osm.aa + ml.ca * S.osm.ca + ml.na * S.osm.na + ml.k * S.osm.k + ml.mg * osmMg) / 1000) / mainMl * 1000;
+  const osm = osmOf(S.osm.mg), osmLow = osmOf(S.osmMgTheory), osmHigh = osmOf(S.osmMgExcel), conc = gG / mainMl * 100;
+  if (ml.mg > 0) notes.push(`MgSO₄ 25%: осмолярность ${S.osm.mg} мОсм/л — расчётное значение (2 иона × ${S.mg} ммоль/мл), принято врачом отделения; в листке-вкладыше не указана, не подтверждено. В Excel отделения ${S.osmMgExcel} мОсм/л.`);
+  // R26: чувствительность к осмолярности Mg. Рабочее значение (расчётное) может снять порог периферического доступа, который сняло бы не любое значение: доступ не считать подтверждённым.
+  const peripheralUncertain = access === 'peripheral' && ml.mg > 0 && !needsCentral({ conc, osm }) && needsCentral({ conc, osm: osmHigh });
+  if (peripheralUncertain) notes.push(`Периферический доступ не подтверждён: при осмолярности MgSO₄ ${S.osmMgTheory} (рабочее значение) раствор ${f1(osm)} мОсм/л ниже порога ${RULES.peripheral.osmMax}, но при значении Excel (${S.osmMgExcel}) было бы ${f1(osmHigh)} мОсм/л — центральный доступ. Осмолярность MgSO₄ листком не подтверждена; решение о доступе за врачом.`);
+  const printWarnings = [];
+  if (ml.mg > 0) printWarnings.push(`${peripheralUncertain ? 'Периферический доступ не подтверждён. ' : ''}Осмолярность основного раствора: ${f1(osm)} мОсм/л при MgSO₄ ${S.osmMgTheory} (рабочее, расчётное) и ${f1(osmHigh)} мОсм/л при ${S.osmMgExcel} (Excel); листком не подтверждена.`);
   const kcal = gG * S.kcal.glu + aaG * S.kcal.aa + ml.fat * S.kcal.fatMl + medG * S.kcal.glu;
   const intake = { prot: (aaG + entN.prot) / kg, fat: (ml.fat * S.fat + entN.fat) / kg, carb: (gG + medG + entN.carb) / kg, kcal: (kcal + entN.kcal) / kg };
   // Электролиты: растворы + носители.
@@ -262,12 +284,19 @@ function calculate(o) {
   // Раздельный учёт: энтерально (молоко/смесь), парентерально (растворы + носители), всего. Ничего не вычитается друг из друга (схема отделения).
   // Электролиты — ммоль/сут (фосфат энтерально — мг, как в таблице Excel; парентеральный фосфат не рассчитывается). Состав молока из Excel, не сверен с этикетками.
   const mi = milkName && MILK_IONS[milkName] ? MILK_IONS[milkName].map((x) => x * q) : [0, 0, 0, 0, 0, 0];
-  const entIons = { k: mi[0] / 39.098, na: mi[1] / 22.99, ca: mi[2] / 40.078, mg: mi[3] / 24.305, cl: mi[5] / 35.45, pMg: mi[4] };
+  const entIons = { k: mi[0] / RULES.atomic.k, na: mi[1] / RULES.atomic.na, ca: mi[2] / RULES.atomic.ca, mg: mi[3] / RULES.atomic.mg, cl: mi[5] / RULES.atomic.cl, pMg: mi[4] };
   const parIons = { k: ions.k * kg, na: ions.na * kg, ca: ions.caMmol * kg, mg: ions.mg * kg, cl: ions.cl * kg, pMg: 0 };
   const sumO = (a, b) => Object.fromEntries(Object.keys(a).map((k) => [k, a[k] + b[k]]));
   const nutrients = { units: 'г, ккал, ммоль (фосфат энтерально — мг)', source: 'состав молока из Excel отделения, не сверен с этикетками',
     enteral: { kcal: entN.kcal, prot: entN.prot, fat: entN.fat, carb: entN.carb, ...entIons },
     parenteral: { kcal: kcal + 0, prot: aaG, fat: ml.fat * S.fat, carb: gG + medG, ...parIons } };
+  const unkMilkAll = ent > 0 && !m, unkMilk = ent > 0 && !(m && MILK_IONS[milkName]);   // нет молока вовсе — неизвестно всё; нет только ионов — неизвестны электролиты
+  const unkDrugs = drugsLegacy > 0, unkCl = unkDrugs || inf.some((x) => x.volume > 0 && !x.clKnown);
+  const why = (list) => list.filter(Boolean);
+  nutrients.incomplete = {   // true = показатель неполный: известная часть суммы не равна полной
+    kcal: unkDrugs || unkMilkAll, carb: unkDrugs || unkMilkAll, prot: unkMilkAll, fat: unkMilkAll,
+    k: unkDrugs || unkMilk, na: unkDrugs || unkMilk, ca: unkDrugs || unkMilk, mg: unkDrugs || unkMilk, cl: unkCl || unkMilk,
+    reasons: why([unkDrugs && 'препараты и растворители без состава', unkCl && !unkDrugs && 'хлор носителей не указан', unkMilkAll && 'энтеральное питание без указания молока или смеси', unkMilk && !unkMilkAll && 'электролиты молока не заданы', 'парентеральный фосфат не рассчитывается']) };
   nutrients.total = sumO(nutrients.enteral, nutrients.parenteral);
   nutrients.perKg = Object.fromEntries(Object.entries(nutrients.total).map(([k, v]) => [k, v / kg]));
   // ГИР: средняя за сутки (основной + носители) и верхняя/реальная оценка.
@@ -286,7 +315,11 @@ function calculate(o) {
   dev('fluid', hints.fluid, `Жидкость ${f1(total)} мл/кг — ${hints.fluid && hints.fluid.status === 'high' ? 'выше' : 'ниже'} нормы КП РК №185 (${hints.fluid && hints.fluid.range.join('–')}).`);
   dev('protein', hints.protein, `Белок парентерально ${f1(aaG / kg)} г/кг — ${hints.protein && hints.protein.status === 'high' ? 'выше' : 'ниже'} нормы КП РК №185 (${hints.protein && hints.protein.range.join('–')}); доза по схеме отделения.`);
   dev('fat', hints.fat, `Жиры ${f1(fatG0 / kg)} г/кг — выше ${RULES.kp185.fatMaxGKg} г/кг (КП РК №185).`);
-  if (fatKg > RULES.labelLimits.smofMaxGKgDay + EPS) deviations.push({ key: 'fatLabel', status: 'high', text: `Смофлипид ${f1(fatKg)} г/кг/сут — выше справочного лимита ${RULES.labelLimits.smofMaxGKgDay} г/кг/сут (инструкция США); схема отделения допускает до ${SC.ceil.fat}. Локальная инструкция не сверена.` });
+  if (fatKg > RULES.labelLimits.smofMaxGKgDay + EPS) deviations.push({ key: 'fatLabel', status: 'high', text: `Смофлипид ${f1(fatKg)} г/кг/сут — выше лимита ${RULES.labelLimits.smofMaxGKgDay} г/кг/сут (инструкция РК-ЛС-5 №021591 по замечанию ревью); схема отделения допускает до ${SC.ceil.fat}. ${RULES.labelNote}` });
+  if (fatRate > RULES.labelLimits.smofNeonatalRateGKgH + EPS) deviations.push({ key: 'fatRateLabel', status: 'high', text: `Скорость жиров ${String(Math.round(fatRate * 1000) / 1000).replace('.', ',')} г/кг/ч — выше ${String(RULES.labelLimits.smofNeonatalRateGKgH).replace('.', ',')} г/кг/ч для новорождённых (Смофлипид, РК-ЛС-5 №021591 по замечанию ревью). ${RULES.labelNote}` });
+  const aaRate = aaG / kg / SC.mainHours;
+  if (aaRate > RULES.labelLimits.aminovenMaxRateGKgH + EPS) deviations.push({ key: 'aaRateLabel', status: 'high', text: `Скорость аминокислот ${String(Math.round(aaRate * 1000) / 1000).replace('.', ',')} г/кг/ч — выше ${String(RULES.labelLimits.aminovenMaxRateGKgH).replace('.', ',')} г/кг/ч (Аминовен Инфант, инструкция по замечанию ревью). ${RULES.labelNote}` });
+  if (ga && ga < 37 && aaG / kg > RULES.labelLimits.aminovenInfantPretermGKgDay + EPS) deviations.push({ key: 'aaLabel', status: 'high', text: `Белок парентерально ${f1(aaG / kg)} г/кг/сут — выше ${String(RULES.labelLimits.aminovenInfantPretermGKgDay).replace('.', ',')} г/кг/сут для недоношенных (Аминовен Инфант, опубликованная инструкция по замечанию ревью); схема отделения допускает до ${SC.ceil.aa}. ${RULES.labelNote}` });
   // Клинические блокировки: рецепт показан, но не готов к печати.
   if (ml.ca <= 0) blocks.push('Кальций не назначен: по локальной практике требуется решение врача.');
   if (pIn > 0) { blocks.push('Фосфат: концентрация препарата не подтверждена, объём не рассчитан.'); if (ml.ca > 0) blocks.push('Ca + P: физико-химическая совместимость не подтверждена.'); }
@@ -330,7 +363,7 @@ function calculate(o) {
     notes.push('Хлор из NaCl и KCl основного раствора посчитан; хлор и другие противоионы носителей не указаны — суммарный хлор неполон. Хлор из натрия автоматически не выводится.');
   }
   const res = { ...base, gG, aaG, fatG: ml.fat * S.fat, gir: girMain + girCarriers, girMain, girCarriers, peakUpper, peakActual: timeline ? timeline.peak : null, girTimeline: timeline, medG,
-    conc, osm, osmLow, osmMgTheory: S.osmMgTheory, kcalKg: kcal / kg, npc: aaG ? (gG * S.kcal.glu + medG * S.kcal.glu + ml.fat * S.kcal.fatMl) / aaG : null,
+    conc, osm, osmLow, osmHigh, peripheralUncertain, printWarnings, osmMgTheory: S.osmMgTheory, kcalKg: kcal / kg, npc: aaG ? (gG * S.kcal.glu + medG * S.kcal.glu + ml.fat * S.kcal.fatMl) / aaG : null,
     intake, ions, nutrients, feedStart, feedSlots, girTarget: gir || null, girConfirmed, girGap: gir > 0 ? girAct - gir : null, incomplete, unverifiedUsed, rateMain: mainMl / SC.mainHours, rateFat: ml.fat / fatH, caMgKg: ml.ca * S.caMgPerMl / kg, hints, deviations, unverified, mathReady: true, researchPrintReady: blocks.length === 0, ready: blocks.length === 0 };
   // R01: ни одно число результата не может быть бесконечным или NaN.
   if (!finiteDeep(res)) return fail(['Переполнение или некорректное число в расчёте: проверьте введённые значения.']);
@@ -515,7 +548,7 @@ function render(){
  let h='';if(r.error)h+=`<div class="msg err"><b>${esc(r.error)}</b></div>`;
  h+=r.blocks.map(s=>`<div class="msg blk"><b>Блок:</b> ${esc(s)}</div>`).join('')+r.warn.map(s=>`<div class="msg warn">${esc(s)}</div>`).join('')+r.notes.map(s=>`<div class="msg note">${esc(s)}</div>`).join('');
  if(!r.error)h+='<div class="msg dev"><b>Сверка с КП РК №185 (парентерально)</b>'+statTxt(r.hints.fluid,'Жидкость','мл/кг')+statTxt(r.hints.protein,'Белок парентерально','г/кг')+statTxt(r.hints.fat,'Жиры парентерально','г/кг')+(r.deviations.length?'<div class="hint"><b>Расхождения (схема отделения не менялась):</b></div>'+r.deviations.map(d=>`<div class="hint">• ${esc(d.text)}</div>`).join(''):'')+'</div>';
- if(!r.error&&r.nutrients){const N=r.nutrients,f=(v,d)=>(Math.round(v*Math.pow(10,d))/Math.pow(10,d)).toString().replace('.',','),rows=[['Энергия, ккал','kcal',0],['Белок, г','prot',2],['Жиры, г','fat',2],['Углеводы, г','carb',2],['K, ммоль','k',2],['Na, ммоль','na',2],['Ca, ммоль','ca',2],['Mg, ммоль','mg',2],['Cl, ммоль','cl',2]];h+='<div class="msg dev"><b>Нутриенты и электролиты раздельно (сутки)</b><table style="border-collapse:collapse;font-size:12px;margin-top:4px"><tr><th style="text-align:left;padding:2px 8px">Показатель</th><th>Энтерально</th><th>Парентерально</th><th>Всего</th><th>Всего на кг</th></tr>'+rows.map(([t,k,d])=>`<tr><td style="padding:2px 8px">${t}</td><td align=right>${f(N.enteral[k],d)}</td><td align=right>${f(N.parenteral[k],d)}</td><td align=right>${f(N.total[k],d)}</td><td align=right>${f(N.perKg[k],d)}</td></tr>`).join('')+'</table><div class="hint">Электролиты молока взяты из таблицы Excel отделения и не сверены с этикетками. Парентеральные дозы на них не уменьшаются (схема отделения). Парентеральный фосфат не рассчитывается.</div></div>'}
+ if(!r.error&&r.nutrients){const N=r.nutrients,f=(v,d)=>(Math.round(v*Math.pow(10,d))/Math.pow(10,d)).toString().replace('.',','),rows=[['Энергия, ккал','kcal',0],['Белок, г','prot',2],['Жиры, г','fat',2],['Углеводы, г','carb',2],['K, ммоль','k',2],['Na, ммоль','na',2],['Ca, ммоль','ca',2],['Mg, ммоль','mg',2],['Cl, ммоль','cl',2]];h+='<div class="msg dev"><b>Нутриенты и электролиты раздельно (сутки)</b><table style="border-collapse:collapse;font-size:12px;margin-top:4px"><tr><th style="text-align:left;padding:2px 8px">Показатель</th><th>Энтерально</th><th>Парентерально</th><th>Всего</th><th>Всего на кг</th></tr>'+rows.map(([t,k,d])=>`<tr><td style="padding:2px 8px">${t}</td><td align=right>${f(N.enteral[k],d)}${N.incomplete[k]?'*':''}</td><td align=right>${f(N.parenteral[k],d)}${N.incomplete[k]?'*':''}</td><td align=right>${f(N.total[k],d)}${N.incomplete[k]?'*':''}</td><td align=right>${f(N.perKg[k],d)}${N.incomplete[k]?'*':''}</td></tr>`).join('')+'</table><div class="hint">Электролиты молока взяты из таблицы Excel отделения и не сверены с этикетками. Парентеральные дозы на них не уменьшаются (схема отделения). Парентеральный фосфат не рассчитывается.'+(Object.entries(N.incomplete).some(([k,v])=>k!=='reasons'&&v)?'<br><b>* показатель неполный:</b> '+N.incomplete.reasons.join('; ')+'. Известная часть суммы не равна полной.':'')+'</div></div>'}
  m.innerHTML=h;
  if(r.error){$('sheet').innerHTML='';monRender();return}
  const pc=printCells(o,r), over=pc.overflow;
@@ -524,7 +557,7 @@ function render(){
  if(r.incomplete&&r.incomplete.reasons.length)$('msgs').insertAdjacentHTML('beforeend',`<div class="msg warn"><b>Расчёт неполный:</b> ${esc(r.incomplete.reasons.join(', '))}. Клиническая готовность не присваивается.</div>`);
  if(over)$('msgs').insertAdjacentHTML('beforeend',`<div class="msg blk"><b>Блок:</b> инфузий больше ${SLOTS.length} — в бланке нет места, печать отключена.</div>`);
  const okp=printAllowed(r,pc);$('print').disabled=!okp;document.body.classList.toggle('noprint-all',!okp);
- $('sheet').innerHTML=`<div class="rp">ИССЛЕДОВАТЕЛЬСКАЯ ПЕЧАТЬ — не клиническое назначение. Не подтверждены инструкцией производителя: ${esc(r.unverifiedUsed.join('; '))}.${r.girConfirmed?` СУГ: целевая ${f(r.girConfirmed.target,2)}, фактическая ${f(r.girConfirmed.actual,2)} мг/кг/мин — расхождение подтверждено врачом.`:''}</div><div class="pw"><div class="pz">${PRINT_GRID_HTML}</div></div><div class="ps">Версия расчёта ${esc(r.version)}, правила ${esc(r.rules)} · Назначение подтверждает врач: ____________ · ${esc(RULES.validation.text)}</div>`;
+ $('sheet').innerHTML=`<div class="rp">ИССЛЕДОВАТЕЛЬСКАЯ ПЕЧАТЬ — не клиническое назначение. Не подтверждены инструкцией производителя: ${esc(r.unverifiedUsed.join('; '))}.${(r.printWarnings||[]).map((w)=>' '+esc(w)).join('')}${r.girConfirmed?` СУГ: целевая ${f(r.girConfirmed.target,2)}, фактическая ${f(r.girConfirmed.actual,2)} мг/кг/мин — расхождение подтверждено врачом.`:''}</div><div class="pw"><div class="pz">${PRINT_GRID_HTML}</div></div><div class="ps">Версия расчёта ${esc(r.version)}, правила ${esc(r.rules)} · Назначение подтверждает врач: ____________ · ${esc(RULES.validation.text)}</div>`;
  $('sheet').querySelectorAll('[data-c]').forEach(td=>{const v=pc.cells[td.dataset.c];if(v!=null){if(td.classList.contains('rot'))td.innerHTML='<span class="rv">'+esc(v)+'</span>';else td.textContent=v}});
  monRender();fit();
 }
